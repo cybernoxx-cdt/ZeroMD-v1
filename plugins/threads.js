@@ -32,6 +32,7 @@ import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { downloadWithRetry, formatBytes, sanitizeFileName, detectFileKind, MAX_BYTES } from './dl.js';
 import { unlink } from 'node:fs/promises';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = (process.env.THREADS_API_BASE || 'https://my-d-k-x-apis-web.netlify.app').replace(/\/+$/, '');
 const API_PATH_V2 = process.env.THREADS_API_PATH || '/api/download/threadsv2';
 const API_PATH_V1 = '/api/download/threads';
@@ -94,6 +95,8 @@ function get(map, key) {
 const say = (c, text) => c.reply(text);
 
 async function react(c, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 

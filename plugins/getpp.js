@@ -1,3 +1,4 @@
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 // Zero MD — Get another WhatsApp user's profile picture
 export default {
   name: 'getpp',
@@ -30,7 +31,7 @@ export default {
       const buffer = Buffer.from(await response.arrayBuffer());
       if (!buffer.length || buffer.length > 12 * 1024 * 1024) throw new Error('Invalid profile image size.');
       await sock.sendMessage(jid, { image: buffer, caption: '🖼️ *PROFILE PICTURE*\n👤 ' + (number ? '+' + number : target) + '\n✦ Zero MD' }, { quoted: m });
-      try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch {}
+      await sendCompleteReaction(sock, jid, m.key);
     } catch (e) {
       await reply('❌ Profile picture unavailable. User may have no picture or privacy restrictions.\n' + String(e?.message || '').slice(0, 140));
     }

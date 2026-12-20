@@ -36,6 +36,7 @@ import { join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 export const MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB = 2,147,483,648
 const MAX_REDIRECTS = 5;
 const HEAD_TIMEOUT_MS = 10_000;
@@ -417,6 +418,8 @@ function detailCard(fileName, size, detected, sourceUrl) {
 }
 
 async function react(ctx, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
 }
 

@@ -32,6 +32,7 @@
 
 import { downloadContentFromMessage, normalizeMessageContent } from '@rexxhayanasi/elaina-baileys';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const MAX_REUPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB in-memory cap for the re-upload fallback
 const MEDIA_PROBE_TIMEOUT_MS = 5000;
 const MEDIA_HOST = 'mmg.whatsapp.net';
@@ -258,7 +259,7 @@ export default {
         }
       }
 
-      await sock.sendMessage(jid, { react: { text: success ? '✅' : '❌', key: m.key } }).catch(() => {});
+      if (success) await sendCompleteReaction(sock, jid, m.key); else await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       let result = success === targets.length
         ? `✅ *Forward complete*\n📤 Success: ${success}/${targets.length}`
         : `⚠️ *Forward result*\n📤 Success: ${success}/${targets.length}\n❌ Failed: ${failures.length}` +

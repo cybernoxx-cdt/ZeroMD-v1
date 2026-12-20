@@ -1,6 +1,7 @@
 // Zero MD — SinhalaSub movie search and quality picker
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const BASE = 'https://shadow-movie-x-sinhalasub-api.lakshandamayantha592.workers.dev';
 const TTL = 15 * 60 * 1000;
 const sessions = new Map();
@@ -291,7 +292,7 @@ async function onMessage(ctx) {
         fileName,
         caption: '╭━━〔 🎬 Zero MD 〕━━╮\n\n🎬 *' + clean(state.title, 140) + '*\n📺 *Quality:* ' + quality.label + (quality.server ? '\n🖥️ *Server:* ' + quality.server : '') + (sizeLabel ? '\n💾 *Size:* ' + clean(sizeLabel, 30) : '') + '\n\n✅ *Movie file attached*\n✦ Zero MD'
       }, { quoted: ctx.m });
-      await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }).catch(() => {});
+      await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key);
     } catch (error) {
       await ctx.reply('⚠️ *Movie upload failed:* ' + clean(error.message, 220) + '\nPlease choose another quality/server if available.');
     }

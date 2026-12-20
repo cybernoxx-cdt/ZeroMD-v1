@@ -3,6 +3,7 @@
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const BASE = 'https://cz-dnuz.vercel.app';
 const API_KEY = process.env.CINESUBZ_API_KEY || '';
 const TTL = 30 * 60 * 1000;
@@ -19,6 +20,8 @@ const clean = (value, max = 180) => String(value ?? '')
 const bold = value => '*' + clean(value, 300) + '*';
 const say = (c, text) => c.reply(text);
 async function react(c, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 const sessionKey = c => getPluginSessionKey(c);

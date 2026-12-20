@@ -1,3 +1,4 @@
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 export default {
   name: 'gemini',
   aliases: ['gemi'],
@@ -26,7 +27,7 @@ export default {
         .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
       const chunks = clean.match(/[\s\S]{1,3500}/g) || [];
       for (const chunk of chunks) await reply(chunk);
-      await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
+      await sendCompleteReaction(sock, jid, m.key);
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ Gemini request failed: ' + String(error?.message || 'Unknown error').slice(0, 180));

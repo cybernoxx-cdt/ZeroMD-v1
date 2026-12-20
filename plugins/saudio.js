@@ -7,6 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import * as B from '@rexxhayanasi/elaina-baileys';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const exec = promisify(execFile);
 const get = n => B[n] ?? B.default?.[n] ?? B.default?.default?.[n];
 const prepareWAMessageMedia = get('prepareWAMessageMedia');
@@ -226,8 +227,10 @@ async function sendAudioSticker(sock,jid,sticker,animated,audio) {
         messageContextInfo: { messageSecret: randomBytes(32) }
     }, {});
 }
-async function react(ctx,emoji) {
-    try { await ctx.sock.sendMessage(ctx.jid,{react:{text:emoji,key:ctx.m.key}}); } catch {}
+async function react(ctx, emoji) {
+    // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+    if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
+    try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
 }
 
 export default {

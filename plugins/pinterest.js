@@ -1,3 +1,4 @@
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 // ============================================================
 // Pinterest image search — native WhatsApp album (DNUZI Baileys)
 // Usage: .pinterest <query> | .pin <query>
@@ -91,7 +92,7 @@ export default {
             }
 
             if (status?.key) {
-                try { await sock.sendMessage(jid, { react: { text: '✅', key: status.key } }); } catch {}
+                await sendCompleteReaction(sock, jid, status.key);
             }
         } catch (error) {
             console.error('[PINTEREST] Search/send failed:', error?.message || error);

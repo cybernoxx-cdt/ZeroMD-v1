@@ -52,6 +52,7 @@ import sharp from 'sharp';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard } from '../lib/carousel.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const BASE = 'https://free.shaggytech.online/api/proxy/v1/pupilvideo';
 const KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
 const MAX_WHATSAPP_FILE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -138,6 +139,8 @@ export function updateMenuFlow(c, flowId, patch) {
 }
 
 async function react(c, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 const say = (c, text) => c.reply(text);

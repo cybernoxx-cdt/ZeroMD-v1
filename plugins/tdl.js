@@ -38,6 +38,7 @@
 
 import { downloadWithRetry, formatBytes, MAX_BYTES, detectFileKind, filenameFromDisposition, sanitizeFileName } from './dl.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = process.env.SHAGGY_API_BASE || 'https://free.shaggytech.online/api/proxy/v1/telegram';
 const API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
 const SCRAPE_BASE = process.env.TG_SCRAPE_BASE || 'https://t.me';
@@ -309,6 +310,8 @@ function detailCard(resolved, detected, fileName, index, total) {
 }
 
 async function react(ctx, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
 }
 

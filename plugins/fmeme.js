@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = (process.env.FMEME_API_BASE || 'https://my-d-k-x-apis-web.netlify.app').replace(/\/+$/, '');
 const ENDPOINT = '/api/tools/fake-meme';
 const MAX_TEXT = 120;
@@ -47,6 +48,8 @@ const clean = (v, max = 180) => String(v ?? '')
   .replace(/\s+/g, ' ').trim().slice(0, max);
 
 async function react(c, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 

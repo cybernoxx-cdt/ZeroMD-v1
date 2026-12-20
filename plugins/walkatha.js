@@ -14,6 +14,7 @@
 import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = process.env.SUPUN_API_BASE || 'https://supunofc.site/api/wal_katha/wal-katha';
 const API_KEY = process.env.SUPUN_API_KEY || '';
 const TTL = 15 * 60 * 1000;
@@ -58,6 +59,8 @@ function get(map, key) {
 const say = (c, text) => c.reply(text);
 
 async function react(c, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 

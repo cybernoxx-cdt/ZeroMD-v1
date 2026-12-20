@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import sharp from 'sharp';
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const clean = (v, n = 60) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 function unwrap(message) {
   let current = message || {};
@@ -68,7 +69,7 @@ export default {
       const buffer = await mediaBuffer(media.content, kind);
       const sticker = await makeSticker(buffer, media.type, packName);
       await c.sock.sendMessage(c.jid,{sticker, mimetype:'image/webp', isAnimated: media.type === 'videoMessage'}, {quoted:c.m});
-      try { await c.sock.sendMessage(c.jid,{react:{text:'✅',key:c.m.key}}); } catch {}
+      await sendCompleteReaction(c.sock, c.jid, c.m.key);
     } catch(e) { await c.reply('❌ Sticker failed: '+clean(e?.message || 'Unknown error',180)); }
   }
 };

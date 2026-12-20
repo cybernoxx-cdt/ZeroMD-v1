@@ -2,6 +2,7 @@
 // gets no response at all (silent flag + ownerOnly gate in index.js).
 import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const digits = (v) => String(v || '').replace(/[^0-9]/g, '');
 const bare = (jid) => String(jid || '').split(':')[0].split('@')[0];
 
@@ -24,7 +25,7 @@ function box(title, lines, config) {
 // Success is signalled with a ✅ reaction on the user's command message —
 // no success reply message is sent. Errors stay as (box-styled) messages.
 async function successReact(ctx) {
-    try { await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }); } catch {}
+    await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key);
 }
 
 function errBox(title, detail, config) {

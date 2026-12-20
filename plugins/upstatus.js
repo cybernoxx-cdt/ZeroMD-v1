@@ -48,6 +48,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 // WhatsApp status video: re-encode to WhatsApp-safe H.264/AAC (max
 // 1080x1920, CRF 18) with a real thumbnail + dimensions. Raw document
 // videos (HEVC/TikTok exports) render black on the sender's own status.
@@ -340,7 +341,7 @@ export default {
       }
       // Success = ✅ react only. Never a success message, never an
       // audience count, never a quality claim.
-      await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
+      await sendCompleteReaction(sock, jid, m.key);
       return;
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});

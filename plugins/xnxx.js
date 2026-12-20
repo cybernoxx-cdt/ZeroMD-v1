@@ -5,6 +5,7 @@ import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard, verifyImageUrl } from '../lib/carousel.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 // Quick-reply buttons cap — matches the proven .mode buttons (4 quick
 // replies render). More options than this fall back to the native list.
 const MAX_QUICK_REPLY_BUTTONS = 4;
@@ -66,6 +67,8 @@ function get(map, key) {
 }
 const say = (c, text) => c.reply(text);
 async function react(c, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
 }
 async function api(endpoint, params) {

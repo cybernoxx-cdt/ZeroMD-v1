@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const COVER_WIDTH = 1920;
 const COVER_HEIGHT = 1080;
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
@@ -128,7 +129,7 @@ export default {
       try {
         await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
         await sock.removeCoverPhoto(fbid);
-        await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
+        await sendCompleteReaction(sock, jid, m.key);
         return;
       } catch (error) {
         await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
@@ -155,7 +156,7 @@ export default {
         return reply(BUSINESS_ONLY_MSG);
       }
       console.log('[COVER] Cover updated, fbid:', fbid);
-      await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
+      await sendCompleteReaction(sock, jid, m.key);
       return;
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});

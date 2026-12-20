@@ -27,6 +27,7 @@
 import { MB } from '@rexxhayanasi/elaina-baileys';
 import { listAliveSessions, readConnectNotice, writeConnectNotice } from '../lib/bconnect.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const MAX_QUICK_REPLY_BUTTONS = 4;
 const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 
@@ -61,7 +62,7 @@ function errBox(title, detail, config) {
 }
 
 async function successReact(ctx) {
-    try { await ctx.sock.sendMessage(ctx.jid, { react: { text: '✅', key: ctx.m.key } }); } catch {}
+    await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key);
 }
 
 // Send a menu: MB.Button quick replies when the rows fit, nativeFlow

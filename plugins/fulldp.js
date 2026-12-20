@@ -4,6 +4,7 @@
 import sharp from 'sharp';
 import * as B from '@rexxhayanasi/elaina-baileys';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const downloadContentFromMessage =
     B.downloadContentFromMessage ||
     B.default?.downloadContentFromMessage ||
@@ -136,7 +137,7 @@ export default {
                     '> © ' + BOT_NAME,
             }, { quoted: m });
 
-            await sock.sendMessage(jid, { react: { text: '✅', key: m.key } });
+            await sendCompleteReaction(sock, jid, m.key);
         } catch (err) {
             console.error('[SETPP] Error:', err?.message || err);
             try {

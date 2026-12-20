@@ -26,6 +26,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
+import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = 'https://whiteshadow-x-api.onrender.com/api/download';
 const API_KEY = process.env.WHITESHADOW_APITOKEN || process.env.WHITESHADOW_API_TOKEN || process.env.WHITE_SHADOW_API_TOKEN || '';
 const TTL = 30 * 60 * 1000;
@@ -92,6 +93,8 @@ function recordPrompt(ctx, flow, sent) {
 }
 
 async function react(ctx, emoji) {
+  // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
+  if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
 }
 
