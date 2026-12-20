@@ -111,14 +111,35 @@ function runCapture(cmd, args, timeoutMs = 15000) {
     const finish = (result) => { if (!done) { done = true; resolve(result); } };
     let child;
     try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
-    catch { return finish({ ok: false, code: -1, stderr: '' }); }
+    catch { return finish({ ok: false, code: -1, stderr: '', stdout: '' }); }
     let stderr = '';
+    let stdout = '';
     if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d).slice(-2000); });
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish({ ok: false, code: -1, stderr }); }, timeoutMs);
-    child.on('error', () => { clearTimeout(timer); finish({ ok: false, code: -1, stderr }); });
-    child.on('close', (code) => { clearTimeout(timer); finish({ ok: code === 0, code, stderr }); });
+    // Keep the FULL stdout (capped): the drawtext probe searches the whole
+    // -filters list, and slicing each chunk to its tail drops the early
+    // filters — that bug made hasDrawtext reject every build (Dec 20).
+    if (child.stdout) child.stdout.on('data', (d) => { if (stdout.length < 262144) stdout += String(d).slice(0, 262144 - stdout.length); });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish({ ok: false, code: -1, stderr, stdout }); }, timeoutMs);
+    child.on('error', () => { clearTimeout(timer); finish({ ok: false, code: -1, stderr, stdout }); });
+    child.on('close', (code) => { clearTimeout(timer); finish({ ok: code === 0, code, stderr, stdout }); });
   });
 }
+
+// drawtext lives in libfreetype — a minimal ffmpeg (e.g. the GitHub runner's
+// system build) can run -version fine yet have NO drawtext filter, which the
+// Dec 20 live failure proved ("No such filter: 'drawtext'"). A binary only
+// counts when the filter list actually contains drawtext.
+async function hasDrawtext(bin) {
+  const probe = await runCapture(bin, ['-hide_banner', '-filters'], 10000);
+  return probe.ok && (probe.stdout || '').includes('drawtext');
+}
+
+// Cache root for the downloaded ffmpeg build + font. Overridable so tests
+// can give each plugin instance its own cache — without it, one instance's
+// setup deletes another's extracted build (the Dec 20 [2c] failure: a fresh
+// instance's nodrawtext setup rm -rf'd the shared extract dir, leaving the
+// main instance's cached ffmpeg path dangling).
+function cacheRoot() { return process.env.FMEME_CACHE_ROOT || tmpdir(); }
 
 // System ffmpeg first; otherwise download a static build once per runner.
 // Never throws — returns the ffmpeg path, or '' when setup failed.
@@ -127,8 +148,11 @@ async function ensureFfmpeg() {
   if (ffmpegPromise) return ffmpegPromise;
   ffmpegPromise = (async () => {
     const sys = await runCapture('ffmpeg', ['-version'], 10000);
-    if (sys.ok) { ffmpegPath = 'ffmpeg'; return ffmpegPath; }
-    const dir = join(tmpdir(), 'zero-md-ffmpeg');
+    if (sys.ok) {
+      if (await hasDrawtext('ffmpeg')) { ffmpegPath = 'ffmpeg'; return ffmpegPath; }
+      console.warn('[FMEME FFMPEG] System ffmpeg has no drawtext filter, trying static builds.');
+    }
+    const dir = join(cacheRoot(), 'zero-md-ffmpeg');
     try { await mkdir(dir, { recursive: true }); } catch {}
     for (const source of ffmpegSources()) {
       try {
@@ -169,6 +193,10 @@ async function ensureFfmpeg() {
         await chmod(found, 0o755);
         const check = await runCapture(found, ['-version'], 10000);
         if (!check.ok) continue;
+        if (!(await hasDrawtext(found))) {
+          console.warn('[FMEME FFMPEG] Static build (' + source.kind + ') has no drawtext filter, skipping.');
+          continue;
+        }
         ffmpegPath = found;
         console.log('[FMEME FFMPEG] using static build: ' + found + ' (' + source.kind + ')');
         return ffmpegPath;
@@ -242,7 +270,7 @@ async function ensureFont() {
   if (fontPath) return fontPath;
   if (fontPromise) return fontPromise;
   fontPromise = (async () => {
-    const dir = join(tmpdir(), 'zero-md-fmeme');
+    const dir = join(cacheRoot(), 'zero-md-fmeme');
     try { await mkdir(dir, { recursive: true }); } catch {}
     const cached = join(dir, FONT_NAME);
     if (await isValidTtf(cached)) { fontPath = cached; return fontPath; }
