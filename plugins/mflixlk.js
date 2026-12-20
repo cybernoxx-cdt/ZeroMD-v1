@@ -1,13 +1,16 @@
 // Zero MD — Mflixlk movie search + download (Supun mflixlk API).
 // Endpoints (base https://supunofc.site/api/mflixlk/movie):
 //   /search, /info, /download
-// HONEST LIMIT (proven live Dec 20, queries "labyrinth" + "avatar"):
-// search returns HTTP 500 {success:false, error:"Failed to search
-// Mflixlk", message:"Request failed with status code 403"} — the Supun
-// server is blocked by mflixlk.com right now. This plugin is built
-// code-complete with the Tamil menu flow and handles the 500 with a
-// clean human error; the live search path is UNPROVEN until the
-// upstream unblocks. Info/download shapes are unknown (could not be
+// HONEST LIMIT (proven live Dec 20, queries "labyrinth" + "avatar",
+// re-probed Dec 20 with "avatar" + "inception"): search returns HTTP
+// 500 {success:false, error:"Failed to search Mflixlk", message:
+// "Request failed with status code 403"} — the Supun server is
+// blocked by mflixlk.com right now, and mflixlk.com / www.mflixlk.com
+// return HTTP 403 from this VM directly too, so there is no alternate
+// route: the site blocks datacenter IPs. The Supun catalog lists no
+// other mflixlk base or endpoint. This plugin is built code-complete
+// with the Tamil menu flow and handles the 500 with a clean human
+// error; the live search path is UNPROVEN until the upstream unblocks. Info/download shapes are unknown (could not be
 // reached) — they are parsed defensively from the Tamil pattern: any
 // missing field is tolerated, the API's error text is surfaced.
 // Flow: search -> native menu + numbered text list + Next/Prev buttons
@@ -26,6 +29,7 @@ import { downloadWithRetry, formatBytes, MAX_BYTES, sanitizeFileName } from './d
 import { unlink } from 'node:fs/promises';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
+import { smartTruncateTitle, fullTitleDescription } from '../lib/native-list-titles.js';
 const API_BASE = process.env.SUPUN_API_BASE || 'https://supunofc.site/api/mflixlk/movie';
 const API_KEY = process.env.SUPUN_API_KEY || '';
 const TTL = 15 * 60 * 1000;
@@ -282,7 +286,10 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'mf:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
-        title: clean(row.title, 24),
+        // One shared rule (lib/native-list-titles.js): the title is
+        // shortened at a word boundary, the FULL title rides in the
+        // description — so the whole movie name is always visible.
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -292,7 +299,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'mf:' + session.id + ':' + row.id,
-        title: clean(row.title, 24),
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -303,10 +310,12 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
 function buildResultRows(items) {
   return items.map((item, i) => ({
     id: 'result:' + (i + 1),
-    title: (i + 1) + '. ' + item.title,
-    description: clean(
+    // No "N. " prefix in the row title — the number lives in the
+    // numbered text list; the row title is the movie title alone.
+    title: item.title,
+    description: fullTitleDescription(item.title,
       [item.year || '', item.duration || '', (item.quality || []).join('/')]
-        .filter(Boolean).join(' · ') || item.type, 72)
+        .filter(Boolean).join(' · ') || item.type)
   }));
 }
 

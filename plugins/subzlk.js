@@ -4,15 +4,27 @@
 // as Wal Katha/Tamil):
 //   /search, /info, /download, /direct
 // Source site is subzlk.com (Sinhala-subtitled movies).
-// HONEST LIMITS (proven live Dec 20 on Avatar: Fire and Ash):
-// downloads are 480p 2.2 GB and 720p 3.8 GB — BOTH over the 2 GB
-// WhatsApp cap — and /direct returns directUrl null with status 403,
-// note "Host blocked direct bot access (HTTP 403). Try Google Drive or
-// Pixeldrain mirror if available." So a quality tap re-calls /direct
-// for a fresh link; a file is sent ONLY if it is ≤2 GB AND fetchable
-// (Range pre-flight, .ph pattern); otherwise the boxed LIMIT OVERLOAD
-// message with the direct hostUrl link. Never fake a send, never claim
-// a >2 GB file was sent.
+// HONEST LIMITS (proven live Dec 20 on Avatar: Fire and Ash, and again
+// Dec 20 on Mrithyunjay 2026 — the file host answers HTTP 403 for
+// EVERY request variant: Chrome UA + Range, Referer (link page and
+// movie page), full browser headers, subzlk.com cookies, a fresh token
+// from /direct, and a token fetched from the link page itself by this
+// VM. The token is STATIC (identical from Supun and from a direct
+// link-page fetch), so it is not IP-bound or expired. The 403 body is
+// a "CineSubz Premium Access / Direct Access Restricted" page: the
+// file host (bot6.sume321.online, "cinesubz-cdn") requires a premium
+// account/session, which no bot request can supply. The Supun API
+// server gets the same 403 (it reports status 403 in /download and
+// /direct). The link page (subzlk.com/links/...) is only a 5s timer
+// plus a plain <a href> to the same tokenised URL — no activation
+// step, no Telegram option, no Google Drive / Pixeldrain mirror
+// anywhere on the movie or link pages. So a quality tap re-calls
+// /direct for a fresh link; a file is sent ONLY if it is ≤2 GB AND
+// fetchable (Range pre-flight, .ph pattern); otherwise the honest
+// blocked message with the link page (the site's own browser flow)
+// and the direct link — never a fake send, never a mirror claim when
+// no mirror exists. Over 2 GB → the boxed LIMIT OVERLOAD message
+// with the direct hostUrl link.
 // Flow: search -> native menu + numbered text list + Next/Prev buttons
 // -> pick a movie -> poster + details + quality buttons -> pick a
 // quality -> file or LIMIT OVERLOAD + link.
@@ -27,6 +39,7 @@ import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { downloadWithRetry, formatBytes, MAX_BYTES, sanitizeFileName } from './dl.js';
 import { unlink } from 'node:fs/promises';
+import { smartTruncateTitle, fullTitleDescription } from '../lib/native-list-titles.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = process.env.SUPUN_API_BASE || 'https://supunofc.site/api/subzlk/movie';
@@ -266,7 +279,10 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'sz:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
-        title: clean(row.title, 24),
+        // One shared rule (lib/native-list-titles.js): the title is
+        // shortened at a word boundary, the FULL title rides in the
+        // description — so the whole movie name is always visible.
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -276,7 +292,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'sz:' + session.id + ':' + row.id,
-        title: clean(row.title, 24),
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -287,9 +303,11 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
 function buildResultRows(items) {
   return items.map((item, i) => ({
     id: 'result:' + (i + 1),
-    title: (i + 1) + '. ' + item.title,
-    description: clean(
-      [item.year || '', item.type || '', item.rating || ''].filter(Boolean).join(' · ') || 'Movie', 72)
+    // No "N. " prefix in the row title — the number lives in the
+    // numbered text list; the row title is the movie title alone.
+    title: item.title,
+    description: fullTitleDescription(item.title,
+      [item.year || '', item.type || '', item.rating || ''].filter(Boolean).join(' · ') || 'Movie')
   }));
 }
 
@@ -443,6 +461,62 @@ async function showDetails(c, session, item) {
 // Over the 2 GB WhatsApp document cap — do NOT fake a send. A nice
 // LIMIT OVERLOAD message with the direct link, so the user can still
 // get the file themselves.
+// What a failed host probe means, from the probe's status + body.
+// 'premium': the host's own 403 page ("CineSubz Premium Access /
+// Direct Access Restricted") — the file host requires a premium
+// account/session, so no bot request can fetch the file. 'refused':
+// a plain 403 with no premium marker. null: not a block at all.
+export function hostBlockReason(status, bodyText) {
+  const text = String(bodyText || '');
+  if (/premium access|direct access restrict/i.test(text)) return 'premium';
+  if (Number(status) === 403) return 'refused';
+  return null;
+}
+
+function hostOf(value) {
+  try { return new URL(String(value || '')).host || ''; } catch { return ''; }
+}
+
+// The honest blocked message: name the real cause, give the user the
+// site's own browser flow (the subzlk.com link page: 5s timer, then
+// Continue) and the direct link, and list other qualities ONLY when
+// they sit on a DIFFERENT host (same-host options are equally
+// blocked). Never claim a mirror exists when none does — the API's
+// "Try Google Drive or Pixeldrain mirror" sentence is dropped unless
+// another option actually has a different host.
+function blockedMessage(picked, fileUrl, probeStatus, blockReason, note, downloads) {
+  const lines = ['❌ *Subzlk Download Blocked*', ''];
+  if (blockReason === 'premium') {
+    lines.push('The file host requires a premium account — it answers "Premium Access" and refuses direct downloads (HTTP 403). The bot cannot fetch this file.');
+  } else {
+    lines.push('The file host refused the download' + (probeStatus ? ' (HTTP ' + probeStatus + ')' : '') + '.');
+  }
+  // The API note's first sentence is true; its mirror sentence is
+  // only kept when another option really is on a different host.
+  const cleanNote = String(note || '').replace(/Try Google Drive or Pixeldrain mirror if available\.?/i, '').trim();
+  if (cleanNote) lines.push('', '_' + cleanNote + '_');
+  const blockedHost = hostOf(fileUrl);
+  const alternates = (downloads || []).filter(d =>
+    d !== picked && d.hostUrl && hostOf(d.hostUrl) && hostOf(d.hostUrl) !== blockedHost);
+  if (alternates.length) {
+    lines.push('', 'Other qualities on a different host — open in your browser:');
+    for (const alt of alternates.slice(0, 4)) {
+      lines.push('• `' + alt.quality + '`' + (alt.size ? ' (' + alt.size + ')' : '') + ': ' + alt.hostUrl);
+    }
+  }
+  if (picked.linkPageUrl) {
+    lines.push('', 'Open this page in your browser — wait for the timer, tap Continue:');
+    lines.push('');
+    lines.push('🔗 ' + picked.linkPageUrl);
+  }
+  lines.push('', 'Here is the direct link:');
+  lines.push('');
+  lines.push('🔗 ' + fileUrl);
+  lines.push('');
+  lines.push(BRAND_LINE);
+  return lines.join('\n');
+}
+
 function limitOverloadText(fileName, sizeBytes, finalUrl) {
   const lines = [
     '╭━━━〔 ⚠️ *LIMIT OVERLOAD* 〕━━━╮',
@@ -508,8 +582,11 @@ async function deliverQuality(c, session, index) {
     // Range pre-flight (.ph pattern): prove the host will serve the
     // file to this server before streaming 2 GB. A 403 here means the
     // host blocked bot access — send the link as text, never fake it.
+    // The probe body is read (first bytes only) so a "Premium Access"
+    // gate is named exactly instead of guessed.
     let reachable = false;
     let probeStatus = 0;
+    let probeBody = '';
     try {
       const probe = await fetch(fileUrl, {
         method: 'GET',
@@ -519,22 +596,10 @@ async function deliverQuality(c, session, index) {
       });
       probeStatus = probe.status;
       reachable = probe.ok || probe.status === 206;
-      await probe.arrayBuffer().catch(() => {});
+      try { probeBody = (await probe.text()).slice(0, 4096); } catch { probeBody = ''; }
     } catch { reachable = false; }
     if (!reachable) {
-      const lines = [
-        '❌ *Subzlk Download Blocked*',
-        '',
-        'The file host refused the download' + (probeStatus ? ' (HTTP ' + probeStatus + ')' : '') + '.',
-        note ? '_' + note + '_' : '',
-        '',
-        'Here is the direct link — open it in your browser:',
-        '',
-        '🔗 ' + fileUrl,
-        '',
-        BRAND_LINE
-      ].filter(l => l !== '');
-      await say(c, lines.join('\n'));
+      await say(c, blockedMessage(picked, fileUrl, probeStatus, hostBlockReason(probeStatus, probeBody), note, session.downloads));
       return true;
     }
     let dlFile = null;

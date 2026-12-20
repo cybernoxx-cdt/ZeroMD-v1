@@ -50,6 +50,7 @@ import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard } from '../lib/carousel.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
+import { smartTruncateTitle, fullTitleDescription } from '../lib/native-list-titles.js';
 const BASE = 'https://free.shaggytech.online/api/proxy/v1/moviebox';
 const KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
 const MAX_BYTES = 120 * 1024 * 1024;
@@ -354,8 +355,13 @@ async function sendSearchList(c, query, results, flowId, trending) {
       title: 'Results ' + (start + 1) + '–' + (start + chunk.length),
       rows: chunk.map((item, j) => ({
         id: 'moviebox:' + flowId + ':' + (start + j + 1),
-        title: clean((start + j + 1) + '. ' + item.title, 24),
-        description: clean([item.year, item.genre].filter(Boolean).join(' • ') || item.description, 72)
+        // One shared rule (lib/native-list-titles.js): the title is
+        // shortened at a word boundary, the FULL title rides in the
+        // description — so the whole movie name is always visible.
+        // No "N. " prefix in the row title — the number lives in the
+        // numbered text list; the row title is the movie title alone.
+        title: smartTruncateTitle(item.title),
+        description: fullTitleDescription(item.title, [item.year, item.genre].filter(Boolean).join(' • ') || item.description)
       }))
     });
   }

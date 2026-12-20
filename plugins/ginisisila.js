@@ -6,8 +6,9 @@
 // Derana TV). Search returns 20 results/page; thumbnails are all the
 // SAME YouTube channel avatar, so NO carousel — native menu + numbered
 // text list instead.
-// HONEST LIMIT (proven live Dec 20 on 5 episodes): every episode has 1
-// server, host bysezoxexe.com, type iframe, directUrl ALWAYS null,
+// HONEST LIMIT (proven live Dec 20 on 5 episodes, re-probed Dec 20
+// on 3 fresh Ben 10 episodes): every episode has 1 server, host
+// bysezoxexe.com, type iframe, directUrl ALWAYS null,
 // whatsappSupported false, note "Host requires player CAPTCHA /
 // Proof-of-Work verification". There is NO direct video file to
 // download — picking an episode shows its info card + a Download
@@ -36,6 +37,7 @@ import { downloadWithRetry, formatBytes, MAX_BYTES, sanitizeFileName } from './d
 import { unlink } from 'node:fs/promises';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
+import { smartTruncateTitle, fullTitleDescription } from '../lib/native-list-titles.js';
 const API_BASE = process.env.SUPUN_API_BASE || 'https://supunofc.site/api/ginisisila/movie';
 const API_KEY = process.env.SUPUN_API_KEY || '';
 const TTL = 15 * 60 * 1000;
@@ -258,7 +260,10 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Episode', secti
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'gn:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
-        title: clean(row.title, 24),
+        // One shared rule (lib/native-list-titles.js): the title is
+        // shortened at a word boundary, the FULL title rides in the
+        // description — so the whole episode name is always visible.
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -268,7 +273,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Episode', secti
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'gn:' + session.id + ':' + row.id,
-        title: clean(row.title, 24),
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -279,9 +284,11 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Episode', secti
 function buildResultRows(items) {
   return items.map((item, i) => ({
     id: 'result:' + (i + 1),
-    title: (i + 1) + '. ' + item.title,
-    description: clean(
-      [item.channel || '', item.views ? item.views + ' views' : ''].filter(Boolean).join(' · ') || 'Cartoon episode', 72)
+    // No "N. " prefix in the row title — the number lives in the
+    // numbered text list; the row title is the episode title alone.
+    title: item.title,
+    description: fullTitleDescription(item.title,
+      [item.channel || '', item.views ? item.views + ' views' : ''].filter(Boolean).join(' · ') || 'Cartoon episode')
   }));
 }
 
@@ -363,7 +370,8 @@ async function sendRelatedMenu(c, session, info) {
   const rows = info.related.map((r) => ({
     id: 'rel:' + r.id,
     title: r.title,
-    description: ''
+    // Full title in the description — the row title is smart-truncated.
+    description: fullTitleDescription(r.title, '')
   }));
   const textLines = ['🎬 *RELATED EPISODES*', ''];
   info.related.forEach((r, i) => textLines.push((i + 1) + '. `' + clean(r.title, 90) + '`'));
@@ -458,7 +466,9 @@ async function showDetails(c, session, item) {
 // never a fake download. The host gives no direct video file (CAPTCHA
 // / Proof-of-Work; the host page is a JS SPA with no .mp4/.m3u8 in its
 // shell). If a directUrl ever appears, it is pre-flighted and sent as
-// a file under the 2 GB cap instead.
+// a file under the 2 GB cap instead — the probe is the real test, not
+// the API's whatsappSupported flag (which has never been seen true
+// live, so gating on it would discard a working link).
 async function deliverDownload(c, session, episodeId) {
   const episode = session.relatedById?.get(episodeId)
     || (session.items || []).find(i => i.id === episodeId)
@@ -483,10 +493,10 @@ async function deliverDownload(c, session, episodeId) {
       console.warn('[GINI] Direct refresh failed; using /download result:', clean(error?.message || error, 120));
     }
     const directUrl = direct?.directUrl || downloads.find(d => d.directUrl)?.directUrl || '';
-    const directSupported = direct?.whatsappSupported === true
-      || downloads.some(d => d.directUrl && d.whatsappSupported);
-    if (directUrl && directSupported) {
-      // Defensive path — not seen live (directUrl is always null):
+    if (directUrl) {
+      // Any real directUrl is worth a pre-flight, even when the API
+      // does not flag it whatsappSupported — a working Range probe is
+      // the real test, and the flag has never been seen true live.
       // pre-flight the file, then stream it under the 2 GB cap.
       let ok = false;
       try {

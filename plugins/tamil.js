@@ -4,10 +4,17 @@
 //   /home, /popular, /latest, /search, /movie, /movie/full, /series, /dl
 // Source site is tamilmovies.download. /dl resolves the short links
 // (wire12.com) to direct MP4s on a CDN (finalUrl + fileName + verified).
-// Flow: search/latest -> native menu + numbered text list (fallback for
-// Web/iOS, where the native list does not render) + Next/Prev buttons ->
-// pick a movie -> poster + details + quality buttons (one per download
-// option) -> pick a quality -> direct MP4.
+// Flow: search/latest -> ONE native-menu message (list text + native
+// rows + PAGES rows; the numbered text list lives in the same message —
+// no separate nav-buttons message) -> pick a movie -> ONE details
+// message (poster header + details + quality buttons in a single
+// MB.Button send) -> pick a quality -> the resolved link is HEAD-checked
+// first (a dead CDN file never starts a fake download; a fresh /dl
+// re-resolve and the movie's other qualities are tried before giving
+// up) -> direct MP4, streamed to disk, sent as a document. ONE status
+// message covers the whole delivery (checking → downloading → done /
+// failed / limit), edited in place — progress and the result never
+// arrive as separate messages.
 // Second-selection fix (Wal Katha pattern): a number reply may quote ANY
 // message this plugin sent (list, nav buttons, details, quality buttons)
 // — each is tracked with its stage — so picking a second movie or a
@@ -21,7 +28,8 @@
 // Requires SUPUN_API_KEY in the runtime environment (GitHub secret).
 import { MB } from '@rexxhayanasi/elaina-baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
-import { downloadWithRetry, formatBytes, MAX_BYTES, sanitizeFileName } from './dl.js';
+import { downloadWithRetry, formatBytes, MAX_BYTES, parseDlUrl, sanitizeFileName } from './dl.js';
+import { smartTruncateTitle, fullTitleDescription } from '../lib/native-list-titles.js';
 import { unlink } from 'node:fs/promises';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
@@ -240,7 +248,7 @@ function getContextInfo(message) {
 }
 
 // Record a message id this plugin sent, with the stage it belongs to
-// ('results' | 'quality' | 'nav'), so a later number reply quoting it
+// ('results' | 'quality'), so a later number reply quoting it
 // is routed to the right stage. Keeps the last 20.
 function trackPromptId(c, id, stage) {
   if (!id) return;
@@ -262,7 +270,10 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'tm:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
-        title: clean(row.title, 24),
+        // One shared rule (lib/native-list-titles.js): the title is
+        // shortened at a word boundary, the FULL title rides in the
+        // description — so the whole movie name is always visible.
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -272,7 +283,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'tm:' + session.id + ':' + row.id,
-        title: clean(row.title, 24),
+        title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
     });
@@ -283,10 +294,13 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
 function buildResultRows(items) {
   return items.map((item, i) => ({
     id: 'result:' + (i + 1),
-    title: (i + 1) + '. ' + item.title,
-    description: clean(
+    // No "N. " prefix in the row title — the number lives in the
+    // numbered text list; the row title is the movie title alone, so
+    // the full 24 characters are the name itself.
+    title: item.title,
+    description: fullTitleDescription(item.title,
       [item.year || '', item.duration || '', (item.quality || []).join('/')]
-        .filter(Boolean).join(' · ') || item.type, 72)
+        .filter(Boolean).join(' · ') || item.type)
   }));
 }
 
@@ -331,19 +345,6 @@ async function sendNative(c, text, session, rows, navRows, buttonText) {
   return sent;
 }
 
-// Quick-reply buttons for paging only — they render on every client
-// (the native PAGES section does not render on Web).
-async function sendNavButtons(c, session) {
-  const btn = new MB.Button(c.sock)
-    .setBody('🎬 *Tamil Movies — Pages*\n\nTap to turn the page.\n\n' + BRAND_LINE)
-    .setFooter('');
-  if (session.page > 1) btn.addReply('← Prev Page', 'tm:' + session.id + ':prev');
-  btn.addReply('Next Page →', 'tm:' + session.id + ':next');
-  const sent = await btn.send(c.jid, { quoted: c.m });
-  trackPromptId(c, sent?.key?.id, 'nav');
-  return sent;
-}
-
 function detailsCaption(info) {
   const lines = ['🎬 *' + clean(info.title, 140) + '*'];
   const meta = [];
@@ -368,20 +369,6 @@ function detailsCaption(info) {
   }
   lines.push('', BRAND_LINE);
   return lines.join('\n');
-}
-
-// Quality buttons — one per download option (max 4; the rest are
-// reachable by number reply). Labels carry quality + size.
-async function sendQualityButtons(c, session, downloads) {
-  const btn = new MB.Button(c.sock)
-    .setBody('📥 *Download — ' + clean(session.info?.title || 'Tamil Movie', 60) + '*\n\nPick a quality.\n\n' + BRAND_LINE)
-    .setFooter('');
-  downloads.slice(0, MAX_QUALITY_BUTTONS).forEach((d, i) => {
-    btn.addReply('📥 ' + d.quality + (d.size ? ' • ' + d.size : ''), 'tm:' + session.id + ':q:' + (i + 1));
-  });
-  const sent = await btn.send(c.jid, { quoted: c.m });
-  trackPromptId(c, sent?.key?.id, 'quality');
-  return sent;
 }
 
 function progressText(seen, total, startedAt, label) {
@@ -432,7 +419,6 @@ async function showResults(c, source, query, page) {
   save(sessions, keyOf(c), { id: prev?.id, mode: 'results', items, query, page, source, hasMore, total });
   const session = get(sessions, keyOf(c));
   await sendNative(c, listText(items, page, total, query, source), session, buildResultRows(items), buildNavRows(page, hasMore), 'Select Movie');
-  await sendNavButtons(c, session);
   return session;
 }
 
@@ -451,17 +437,56 @@ async function showDetails(c, session, item) {
   });
   const current = get(sessions, keyOf(c));
   const caption = detailsCaption(info);
+  // ONE message: poster as the header, details + quality list as the
+  // body, quality options as quick-reply buttons (MB.Button supports an
+  // image header — the same shape CineSubz already uses for quality
+  // pickers). No second "quality buttons" message. The poster is
+  // downloaded once into a Buffer first (MB.Button fetches an image URL
+  // itself at send time, so a dead poster URL would fail the whole
+  // combined send); if the poster is unavailable the Button still goes
+  // out with body + buttons, and the plain poster/text message is the
+  // last fallback — the caption still lists the qualities, so number
+  // replies keep working either way.
+  let posterBuffer = null;
+  if (info.poster) {
+    try {
+      const imageUrl = new URL(info.poster);
+      if (imageUrl.protocol !== 'https:') throw new Error('Poster URL must use HTTPS');
+      const response = await fetch(imageUrl, {
+        headers: { Accept: 'image/*', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok) throw new Error('Poster HTTP ' + response.status);
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().startsWith('image/')) throw new Error('Poster response was not an image');
+      posterBuffer = Buffer.from(await response.arrayBuffer());
+      if (!posterBuffer.length || posterBuffer.length > 8 * 1024 * 1024) throw new Error('Poster is empty or exceeds 8 MB');
+    } catch { posterBuffer = null; }
+  }
+  if (info.downloads.length) {
+    try {
+      const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
+      if (posterBuffer) btn.setImage(posterBuffer, { mimetype: 'image/jpeg' });
+      info.downloads.slice(0, MAX_QUALITY_BUTTONS).forEach((d, i) => {
+        btn.addReply('📥 ' + d.quality + (d.size ? ' • ' + d.size : ''), 'tm:' + current.id + ':q:' + (i + 1));
+      });
+      const sent = await btn.send(c.jid, { quoted: c.m });
+      trackPromptId(c, sent?.key?.id, 'quality');
+      return current;
+    } catch {}
+  }
   if (info.poster) {
     try {
       const sent = await c.sock.sendMessage(c.jid, { image: { url: info.poster }, caption }, { quoted: c.m });
       trackPromptId(c, sent?.key?.id, 'quality');
     } catch {
-      await say(c, caption);
+      const sent = await say(c, caption);
+      trackPromptId(c, sent?.key?.id, 'quality');
     }
   } else {
-    await say(c, caption);
+    const sent = await say(c, caption);
+    trackPromptId(c, sent?.key?.id, 'quality');
   }
-  if (info.downloads.length) await sendQualityButtons(c, current, info.downloads);
   return current;
 }
 
@@ -486,6 +511,39 @@ function limitOverloadText(fileName, sizeBytes, finalUrl) {
   return lines.join('\n');
 }
 
+// Loopback hosts only exist in tests (the mock server) — public CDN
+// links are never loopback, so this never weakens the live SSRF check.
+function isLoopbackUrl(value) {
+  try {
+    const u = new URL(String(value || ''));
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1';
+  } catch { return false; }
+}
+
+// HEAD pre-check for a resolved download link. Returns 'live' | 'dead' |
+// 'unknown'. 404/410 = the file is gone from the CDN (dead). 2xx = live.
+// Anything else (405, 403, network error, timeout) = unknown — the GET
+// decides, so a flaky HEAD never blocks a working link.
+async function checkLinkLive(url, allowPrivate) {
+  const parsed = parseDlUrl(url, { allowPrivate });
+  if (!parsed) return 'dead';
+  try {
+    const res = await fetch(parsed, {
+      method: 'HEAD',
+      redirect: 'follow',
+      headers: {
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        accept: '*/*'
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+    await res.body?.cancel?.().catch(() => {});
+    if (res.status === 404 || res.status === 410) return 'dead';
+    if (res.ok) return 'live';
+    return 'unknown';
+  } catch { return 'unknown'; }
+}
+
 async function deliverQuality(c, session, index) {
   const info = session.info;
   const picked = info?.downloads?.[index];
@@ -496,24 +554,80 @@ async function deliverQuality(c, session, index) {
   const actionKey = session.id + ':q:' + (index + 1);
   if (inFlight.has(actionKey)) return true;
   inFlight.add(actionKey);
+  // ONE status message for the whole delivery — created first, then edited
+  // through every state (checking → downloading → done / failed / limit),
+  // so progress and the result never arrive as separate messages.
+  let statusMsg = null;
+  const editStatus = async (text) => {
+    try {
+      if (!statusMsg) statusMsg = await c.sock.sendMessage(c.jid, { text }, { quoted: c.m });
+      else await c.sock.sendMessage(c.jid, { text, edit: statusMsg.key });
+    } catch {}
+  };
   try {
     await react(c, '⏳');
-    const body = await api('/dl', { url: info.url });
-    const dl = parseDl(body);
-    const choice = resolveChoice(info, dl, index);
+    await editStatus('⏳ *Checking download link…*');
+    // The /dl response is resolved live at tap time — but the file it
+    // points at may since have been deleted from the CDN, and the API's
+    // `verified` flag does not re-check liveness. Proven live Dec 20:
+    // Jailer 2's two cdn.file00.com files both 404 ("Not Found") while
+    // the same host serves other movies fine — the files are gone, the
+    // host is not down. Never start a "Downloading… 0%" on a dead link.
+    let dl = parseDl(await api('/dl', { url: info.url }));
+    let choice = resolveChoice(info, dl, index);
     if (!choice?.finalUrl) {
-      await say(c, '❌ The API did not return a download link for `' + picked.quality + '`.\n\nTry another quality.');
+      await editStatus('❌ *Tamil Movie Failed*\nThe API did not return a download link for `' + picked.quality + '`.\n\nTry another quality.');
       return true;
     }
-    const fileName = sanitizeFileName(choice.fileName || (info.title + ' (' + picked.quality + ').mp4'), info.title);
+    let live = await checkLinkLive(choice.finalUrl, isLoopbackUrl(choice.finalUrl));
+    // Dead link? Re-resolve once — the source may have re-uploaded it
+    // under a new URL since the last resolution.
+    if (live === 'dead') {
+      try {
+        const fresh = parseDl(await api('/dl', { url: info.url }));
+        const freshChoice = resolveChoice(info, fresh, index);
+        if (freshChoice?.finalUrl && freshChoice.finalUrl !== choice.finalUrl) {
+          dl = fresh;
+          choice = freshChoice;
+          live = await checkLinkLive(choice.finalUrl, isLoopbackUrl(choice.finalUrl));
+        }
+      } catch {}
+    }
+    // Still dead? Try the movie's other qualities — same quality label
+    // first, then smallest file first. A dead pick no longer kills the
+    // delivery when another quality of the same movie is still on the
+    // server; the user is told which quality was sent instead.
+    let switched = null;
+    if (live === 'dead') {
+      const others = (dl.resolved || [])
+        .filter(e => e.finalUrl && e.finalUrl !== choice.finalUrl)
+        .sort((a, b) => {
+          const aSame = a.quality === picked.quality ? 0 : 1;
+          const bSame = b.quality === picked.quality ? 0 : 1;
+          if (aSame !== bSame) return aSame - bSame;
+          return (a.sizeBytes || Infinity) - (b.sizeBytes || Infinity);
+        });
+      for (const e of others) {
+        const s = await checkLinkLive(e.finalUrl, isLoopbackUrl(e.finalUrl));
+        if (s === 'live' || s === 'unknown') { choice = e; switched = e; live = s; break; }
+      }
+    }
+    if (live === 'dead') {
+      // Every resolved link for this movie is gone from the CDN. No code
+      // can download a file that no longer exists — say so plainly
+      // instead of faking a download start and failing after it.
+      await editStatus('❌ *Tamil Movie Failed*\nThe download links for `' + clean(info.title, 90) + '` are no longer available on the server (HTTP 404).\n\nTry another movie, or check again later — the source may re-upload it.');
+      return true;
+    }
+    const deliveredQuality = switched ? switched.quality : picked.quality;
+    const fileName = sanitizeFileName(choice.fileName || (info.title + ' (' + deliveredQuality + ').mp4'), info.title);
     const sizeBytes = choice.sizeBytes || picked.sizeBytes;
     // Over the 2 GB WhatsApp document cap — do NOT fake a send. The
     // direct link goes as text so the user can still get the file.
     if (sizeBytes && sizeBytes > MAX_BYTES) {
-      await say(c, limitOverloadText(fileName, sizeBytes, choice.finalUrl));
+      await editStatus(limitOverloadText(fileName, sizeBytes, choice.finalUrl));
       return true;
     }
-    const progressMsg = await c.sock.sendMessage(c.jid, { text: '⬇️ *Downloading…*\n\n`0%`' }, { quoted: c.m });
     let lastEditAt = 0;
     let lastPct = -1;
     const onProgress = (seen, totalBytes, startedAt) => {
@@ -525,31 +639,27 @@ async function deliverQuality(c, session, index) {
       if (!due) return;
       lastEditAt = now;
       lastPct = pct;
-      void c.sock.sendMessage(c.jid, { text: progressText(seen, totalBytes, startedAt, picked.quality), edit: progressMsg.key }).catch(() => {});
+      void editStatus(progressText(seen, totalBytes, startedAt, deliveredQuality));
     };
     let dlFile = null;
     try {
-      // Loopback hosts only exist in tests (the mock server) — public
-      // CDN links are never loopback, so this never weakens the live
-      // SSRF check.
-      let allowPrivate = false;
-      try {
-        const u = new URL(choice.finalUrl);
-        allowPrivate = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1';
-      } catch {}
-      dlFile = await downloadWithRetry(choice.finalUrl, { onProgress, allowPrivate });
+      dlFile = await downloadWithRetry(choice.finalUrl, { onProgress, allowPrivate: isLoopbackUrl(choice.finalUrl) });
     } catch (e) {
       if (e?.message === 'LIMIT_OVER' || e?.declared) {
-        await c.sock.sendMessage(c.jid, { text: limitOverloadText(fileName, Number(e.declared) || sizeBytes || 0, choice.finalUrl), edit: progressMsg.key }).catch(() => {});
+        await editStatus(limitOverloadText(fileName, Number(e.declared) || sizeBytes || 0, choice.finalUrl));
         return true;
       }
       throw e;
     }
     try {
-      const caption = '🎬 *' + clean(info.title, 140) + '*\n🎥 *Quality:* `' + picked.quality + '`\n📦 *Size:* `' + formatBytes(dlFile.size) + '`\n\n' + BRAND_LINE;
+      const qualityLine = switched
+        ? deliveredQuality + (switched.size ? ' • ' + switched.size : '') + ' _(picked `' + picked.quality + (picked.size ? ' • ' + picked.size : '') + '` was unavailable)_'
+        : deliveredQuality;
+      const caption = '🎬 *' + clean(info.title, 140) + '*\n🎥 *Quality:* `' + qualityLine + '`\n📦 *Size:* `' + formatBytes(dlFile.size) + '`\n\n' + BRAND_LINE;
       await c.sock.sendMessage(c.jid, {
         document: { url: dlFile.path }, mimetype: 'video/mp4', fileName, caption
       }, { quoted: c.m });
+      await editStatus('✅ *Done* — `' + clean(fileName, 80) + '` (`' + formatBytes(dlFile.size) + '`)');
       await react(c, '✅');
     } finally {
       if (dlFile?.path) await unlink(dlFile.path).catch(() => {});
@@ -557,7 +667,7 @@ async function deliverQuality(c, session, index) {
     return true;
   } catch (error) {
     console.error('[TAMIL] Quality:', error?.message || error);
-    await say(c, '❌ *Tamil Movie Failed*\n' + clean(error?.message || 'Unknown error', 220));
+    await editStatus('❌ *Tamil Movie Failed*\n' + clean(error?.message || 'Unknown error', 220));
     return true;
   } finally {
     inFlight.delete(actionKey);
@@ -622,8 +732,7 @@ export default {
 
     // Pagination taps (tm:<id>:next / tm:<id>:prev) and text replies.
     const pageMatch = value.match(/^tm:(\d+):(next|prev)$/);
-    if (pageMatch || (replyStage === 'nav' && /^(next|prev)$/i.test(value)) ||
-        (replyStage === 'results' && /^(next|prev)$/i.test(value))) {
+    if (pageMatch || (replyStage === 'results' && /^(next|prev)$/i.test(value))) {
       if (pageMatch && Number(pageMatch[1]) !== session.id) return false;
       const dir = pageMatch ? pageMatch[2] : value.toLowerCase();
       const nextPage = Math.max(1, (session.page || 1) + (dir === 'next' ? 1 : -1));
