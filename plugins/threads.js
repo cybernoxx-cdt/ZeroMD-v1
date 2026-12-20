@@ -103,8 +103,10 @@ const BRAND_LINE = '> ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
 // --- link parsing -------------------------------------------------------
 // Accepts threads.net / threads.com, with or without scheme:
 //   @user/post/<code>, /t/<code>, /share/<code>, /post/<code>.
-// Normalises to the canonical https://www.threads.com form the API
-// was verified with. Returns '' for anything that is not a Threads
+// Normalises the host to https://www.threads.com and PRESERVES the
+// path form: the API resolves /share/ codes but NOT the same code
+// as /t/ (a share code rewritten to /t/ answers "No download
+// links found"). Returns '' for anything that is not a Threads
 // post link.
 export function parseThreadsLink(input) {
   const raw = String(input || '').trim().split(/\s+/)[0] || '';
@@ -123,10 +125,11 @@ export function parseThreadsLink(input) {
     if (/^[A-Za-z0-9_-]+$/.test(code)) return 'https://www.threads.com/' + parts[0] + '/post/' + code;
     return '';
   }
-  // /t/<code> or /share/<code> or /post/<code>
+  // /t/<code>, /share/<code> or /post/<code> — keep the path form
+  // exactly as given; only the host is normalised.
   if (parts.length >= 2 && (parts[0] === 't' || parts[0] === 'share' || parts[0] === 'post')) {
     const code = parts[1];
-    if (/^[A-Za-z0-9_-]+$/.test(code)) return 'https://www.threads.com/t/' + code;
+    if (/^[A-Za-z0-9_-]+$/.test(code)) return 'https://www.threads.com/' + parts[0] + '/' + code;
     return '';
   }
   return '';
