@@ -8,6 +8,10 @@
 // The download links are HLS master.m3u8 playlists, NOT direct MP4s —
 // WhatsApp cannot play an .m3u8, so delivery remuxes the stream to MP4
 // with ffmpeg (stream copy, no re-encode) and sends the file from disk.
+// If the direct remux fails (the runner's ffmpeg network stack is what
+// the CDN refuses), the fallback downloads the HLS segments with Node
+// fetch and muxes the local files — ffmpeg never touches the network.
+// fMP4 streams (init.mp4 + .m4s) are handled via the concat protocol.
 // The GitHub Actions runner does NOT ship ffmpeg, so the plugin uses a
 // system ffmpeg when present and otherwise downloads a static build
 // (BtbN, johnvansickle fallback) into os.tmpdir() once per runner.
@@ -20,7 +24,7 @@ import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard, verifyImageUrl } from '../lib/carousel.js';
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { chmod, mkdir, readdir, rm, stat, statfs } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -721,6 +725,216 @@ async function remuxHls(hlsUrl, outPath, { durationSec = 0, onProgress = null } 
   });
 }
 
+// --- HLS segment-download fallback ---------------------------------------
+// LIVE LESSON (Dec 20 ~00:17): the direct remux STILL failed on the
+// runner even with a working static ffmpeg and a reachable playlist —
+// the same video remuxes fine from this VM with the same binary. The
+// runner's ffmpeg network stack (its own TLS fingerprint, GitHub
+// datacenter IP) is what the CDN refuses, while Node's fetch (browser
+// UA + Referer, browser-like TLS) reaches the same URLs fine. So when
+// the direct remux fails, the plugin downloads the HLS segments itself
+// with Node fetch and muxes the LOCAL files with ffmpeg — ffmpeg never
+// touches the network. Same 2 GB cap, same temp cleanup.
+// Parse an .m3u8 playlist: a master returns the best variant URL; a
+// media playlist returns the segment URLs + total duration + the fMP4
+// init segment URL (#EXT-X-MAP) when present.
+export function parseHlsPlaylist(text, baseUrl) {
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  let bestVariant = null;
+  let bestBandwidth = -1;
+  let initUrl = null;
+  const segments = [];
+  let durationSec = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      const bw = Number((line.match(/BANDWIDTH=(\d+)/) || [])[1] || 0);
+      const next = lines[i + 1];
+      if (next && !next.startsWith('#') && bw >= bestBandwidth) {
+        bestBandwidth = bw;
+        bestVariant = new URL(next, baseUrl).href;
+      }
+    } else if (line.startsWith('#EXT-X-MAP:')) {
+      const uri = (line.match(/URI="([^"]+)"/) || [])[1];
+      if (uri) initUrl = new URL(uri, baseUrl).href;
+    } else if (line.startsWith('#EXTINF:')) {
+      durationSec += Number((line.match(/#EXTINF:([\d.]+)/) || [])[1] || 0);
+      const next = lines[i + 1];
+      if (next && !next.startsWith('#')) segments.push(new URL(next, baseUrl).href);
+    }
+  }
+  if (bestVariant) return { variantUrl: bestVariant, segments: [], durationSec: 0, initUrl: null };
+  return { variantUrl: null, segments, durationSec, initUrl };
+}
+
+async function fetchHlsText(url) {
+  const response = await fetch(url, {
+    headers: { 'user-agent': BROWSER_UA, referer: PH_REFERER },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(20000)
+  });
+  if (!response.ok) throw new Error('The video host refused the stream (HTTP ' + response.status + ').');
+  return response.text();
+}
+
+// Download every segment of an HLS stream with Node fetch into dir.
+// Returns { files, durationSec, initFile }. The fMP4 init segment
+// (#EXT-X-MAP) is downloaded FIRST as init.mp4 — fMP4 fragments (.m4s)
+// cannot be decoded without it. Enforces the 2 GB cap as it goes.
+export async function downloadHlsSegments(hlsUrl, dir) {
+  await mkdir(dir, { recursive: true });
+  let playlist = await fetchHlsText(hlsUrl);
+  let parsed = parseHlsPlaylist(playlist, hlsUrl);
+  if (parsed.variantUrl) {
+    playlist = await fetchHlsText(parsed.variantUrl);
+    parsed = parseHlsPlaylist(playlist, parsed.variantUrl);
+  }
+  if (!parsed.segments.length) throw new Error('The video stream has no segments to download.');
+  let initFile = null;
+  if (parsed.initUrl) {
+    const response = await fetch(parsed.initUrl, {
+      headers: { 'user-agent': BROWSER_UA, referer: PH_REFERER },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(60000)
+    });
+    if (!response.ok || !response.body) throw new Error('The video init segment failed to download (HTTP ' + (response?.status || 'no response') + ').');
+    initFile = join(dir, 'init.mp4');
+    const out = createWriteStream(initFile);
+    for await (const chunk of response.body) {
+      const part = Buffer.from(chunk);
+      if (!out.write(part)) await new Promise(r => out.once('drain', r));
+    }
+    await new Promise((resolve, reject) => { out.end(() => resolve()); out.on('error', reject); });
+  }
+  const files = [];
+  let total = 0;
+  const CONCURRENCY = 4;
+  for (let i = 0; i < parsed.segments.length; i += CONCURRENCY) {
+    const batch = parsed.segments.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(batch.map(async (segUrl, j) => {
+      const response = await fetch(segUrl, {
+        headers: { 'user-agent': BROWSER_UA, referer: PH_REFERER },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(60000)
+      });
+      if (!response.ok || !response.body) throw new Error('A video segment failed to download (HTTP ' + (response?.status || 'no response') + ').');
+      const file = join(dir, 'seg-' + String(i + j).padStart(5, '0') + '.ts');
+      let size = 0;
+      const out = createWriteStream(file);
+      for await (const chunk of response.body) {
+        const part = Buffer.from(chunk);
+        size += part.length;
+        if (!out.write(part)) await new Promise(r => out.once('drain', r));
+      }
+      await new Promise((resolve, reject) => { out.end(() => resolve()); out.on('error', reject); });
+      return { file, size };
+    }));
+    for (const r of results) {
+      total += r.size;
+      if (total > maxBytes()) {
+        const error = new Error('LIMIT_OVER');
+        error.code = 'LIMIT_OVER';
+        error.declared = total;
+        throw error;
+      }
+      files.push(r.file);
+    }
+  }
+  return { files, durationSec: parsed.durationSec, initFile };
+}
+
+// Compact ffmpeg runner for the local mux: no progress parsing, no disk
+// watchdog (the segments are already capped on disk), same error shape
+// as the direct remux.
+function runFfmpegQuiet(ffmpeg, args, outPath) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (error) { return reject(new Error('Could not start the video converter: ' + clean(error?.message || error, 140))); }
+    let stderr = '';
+    let finished = false;
+    const finish = (error) => { if (finished) return; finished = true; clearTimeout(timer); error ? reject(error) : resolve(); };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      finish(new Error('The video took too long to convert (15 min limit). Try a lower quality.'));
+    }, 15 * 60 * 1000);
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString('utf8')).slice(-4000); });
+    child.on('error', (error) => finish(new Error('The video converter failed to start: ' + clean(error?.message || error, 140))));
+    child.on('close', async (code) => {
+      if (code !== 0) {
+        const tail = clean(stderr.split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' '), 200);
+        return finish(new Error('The video stream could not be converted.' + (tail ? ' ' + tail : '') + ' Try another quality.'));
+      }
+      try {
+        const info = await stat(outPath);
+        if (!info.size) return finish(new Error('The converted video file is empty. Try another quality.'));
+        if (info.size > maxBytes()) {
+          const error = new Error('LIMIT_OVER');
+          error.code = 'LIMIT_OVER';
+          error.declared = info.size;
+          return finish(error);
+        }
+        finish(null);
+      } catch (error) {
+        finish(new Error('Could not read the converted video file: ' + clean(error?.message || error, 140)));
+      }
+    });
+  });
+}
+
+// Mux already-downloaded segments into an MP4 (ffmpeg reads LOCAL
+// files only — no network). fMP4 streams (init segment present) use the
+// concat PROTOCOL with the init segment first — the concat demuxer
+// cannot probe bare .m4s fragments. MPEG-TS uses the concat demuxer
+// list, which re-syncs across segments.
+async function muxLocalSegments(files, outPath, initFile = null) {
+  const ffmpeg = await ensureFfmpeg();
+  if (!ffmpeg) throw new Error('The video converter (ffmpeg) could not be set up on the server. Try again later.');
+  let args;
+  let listDir = null;
+  if (initFile) {
+    // concat protocol: init.mp4 first, then the fragments in order.
+    args = [
+      '-hide_banner', '-loglevel', 'info',
+      '-i', 'concat:' + [initFile, ...files].join('|'),
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-c', 'copy', '-movflags', '+faststart',
+      '-y', outPath
+    ];
+    await runFfmpegQuiet(ffmpeg, args, outPath);
+    return;
+  }
+  const dir = join(tmpdir(), 'ph-seglist-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+  await mkdir(dir, { recursive: true });
+  listDir = dir;
+  const listPath = join(dir, 'list.txt');
+  try {
+    await writeFile(listPath, files.map(f => "file '" + f.replace(/'/g, "'\\''") + "'").join('\n') + '\n');
+    args = [
+      '-hide_banner', '-loglevel', 'info',
+      '-f', 'concat', '-safe', '0', '-i', listPath,
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-c', 'copy', '-movflags', '+faststart',
+      '-y', outPath
+    ];
+    await runFfmpegQuiet(ffmpeg, args, outPath);
+  } finally {
+    await rm(listDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// Full segment fallback: download the HLS segments with Node fetch,
+// mux the local files. Test-only force flag: PH_FORCE_SEGMENTS=1.
+async function remuxHlsSegments(hlsUrl, outPath) {
+  const segDir = join(tmpdir(), 'ph-segdl-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+  try {
+    const { files, initFile } = await downloadHlsSegments(hlsUrl, segDir);
+    await muxLocalSegments(files, outPath, initFile);
+  } finally {
+    await rm(segDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // Fresh download URL at delivery time: the stored CDN link may have
 // expired between the quality card and the tap (signed links). Re-call
 // the download API for this video and take the matching quality's fresh
@@ -754,9 +968,23 @@ async function deliver(c, session, option, optionIndex) {
     // Progress is tracked silently; nothing is posted while converting.
     try {
       const url = await freshDownloadUrl(session, attempt.option, attempt.index);
-      await remuxHls(url, outPath, {
-        durationSec: attempt.option.durationSec || session.durationSec || 0
-      });
+      if (process.env.PH_FORCE_SEGMENTS === '1') {
+        await remuxHlsSegments(url, outPath);
+      } else {
+        try {
+          await remuxHls(url, outPath, {
+            durationSec: attempt.option.durationSec || session.durationSec || 0
+          });
+        } catch (directError) {
+          // Same-network failures (host unreachable / refused, disk,
+          // over-cap) would fail identically in the fallback — skip it
+          // and keep the clearer error.
+          const msg = directError?.message || '';
+          if (/could not be reached|refused the stream|not enough free disk|LIMIT_OVER/.test(msg) || directError?.code === 'LIMIT_OVER') throw directError;
+          console.warn('[PH FALLBACK] Direct remux failed, trying segment download:', clean(msg, 120));
+          await remuxHlsSegments(url, outPath);
+        }
+      }
       const info = await stat(outPath);
       const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* `' + attempt.option.label +
         '`\n💾 *Size:* `' + formatBytes(info.size) + '`\n' + BRAND_LINE;
