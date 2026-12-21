@@ -72,21 +72,55 @@ async function prepareVideo(buffer, secondsHint) {
     child.once('error', reject);
     child.once('close', code => resolve({ code, err }));
   });
+  // The probe stderr is already captured — reuse it: does the input actually
+  // have an audio stream? A silent video must encode video-only (the old
+  // code always passed -c:a/-ar, so the auto-inserted audio resampler graph
+  // could fail with "Error reinitializing filters!" (EINVAL -22) on inputs
+  // whose audio stream is odd (WhatsApp re-encodes with edit-list/priming
+  // discontinuities; the first frame after the fast seek can poison the
+  // graph). Live failure Dec 21 ~11:35.
+  const hasAudioStream = (probeErr) => probeErr.split('\n')
+    .some((l) => /Stream #\d+:\d+/.test(l) && /: Audio:/.test(l));
+  const isFilterError = (err) => /reinitializing filters|Error while filtering|Invalid argument|filter graph/i.test(err);
+  const VF = "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2";
   try {
     const probe = await run(['-i', input]);
     const durMatch = probe.err.match(/Duration: (\d+):(\d+):([\d.]+)/);
     const seconds = durMatch
       ? Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
       : Number(secondsHint || 0) || STATUS_VIDEO_MAX_SECONDS;
+    const hasAudio = hasAudioStream(probe.err);
+    // One part, with a retry ladder. Attempt 1 is the old path but with an
+    // explicit resampler (-af aresample=44100:async=1) instead of the bare
+    // -ar flag, so the audio graph is configured deterministically.
+    // Attempt 2 (filter error only): accurate seek (-ss after -i) so the
+    // first audio frame cannot poison the graph. Attempt 3 (filter error
+    // only): drop the audio leg entirely — a silent status video is valid.
+    const encodePart = async (output, start, i) => {
+      const videoArgs = ['-vf', VF, '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'];
+      const audioArgs = hasAudio ? ['-af', 'aresample=44100:async=1', '-c:a', 'aac', '-b:a', '160k'] : ['-an'];
+      const tail = ['-movflags', '+faststart', output];
+      let enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
+        ...videoArgs, ...audioArgs, ...tail]);
+      if (enc.code === 0) return enc;
+      if (hasAudio && isFilterError(enc.err)) {
+        console.warn(`[UPSTATUS] part ${i}: audio filter failed, retrying with accurate seek`);
+        enc = await run(['-y', '-v', 'error', '-i', input, '-ss', String(start), '-t', String(STATUS_VIDEO_MAX_SECONDS),
+          ...videoArgs, ...audioArgs, ...tail]);
+        if (enc.code === 0) return enc;
+        console.warn(`[UPSTATUS] part ${i}: audio filter still failing, retrying video-only`);
+        enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
+          ...videoArgs, '-an', ...tail]);
+        if (enc.code === 0) return enc;
+      }
+      return enc;
+    };
     const parts = [];
     for (let start = 0, i = 1; start < seconds; start += STATUS_VIDEO_MAX_SECONDS, i++) {
       const output = path.join(dir, 'part' + i + '.mp4');
       const thumbPath = path.join(dir, 'thumb' + i + '.jpg');
       const partSeconds = Math.min(STATUS_VIDEO_MAX_SECONDS, seconds - start);
-      const enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
-        '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
-        '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-movflags', '+faststart', output]);
+      const enc = await encodePart(output, start, i);
       if (enc.code !== 0) throw new Error('Status video encode failed: ' + enc.err.slice(-200));
       await run(['-y', '-v', 'error', '-ss', String(start + Math.min(1, partSeconds / 2)), '-i', input,
         '-frames:v', '1', '-vf', 'scale=270:-2', '-q:v', '5', thumbPath]);
@@ -356,3 +390,6 @@ export default {
     }
   }
 };
+
+// Named exports for testing only — the loader reads .default.
+export { prepareVideo };
