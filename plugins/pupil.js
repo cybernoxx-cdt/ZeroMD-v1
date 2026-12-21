@@ -831,7 +831,7 @@ async function dlFetchPosterThumbnail(posterUrl, logger) {
 // Upload an already-verified local file to WhatsApp, streamed from disk
 // (never loaded into memory). A transient upload failure is retried from
 // the same local file — no re-download needed.
-// Post-upload verification (Elaina 1.4.7 `prepareWAMessageMedia` /
+// Post-upload verification (Dnuz 0.2.3 `prepareWAMessageMedia` /
 // `encryptedStream` / `getWAUploadToServer` — official source): Baileys
 // counts `fileLength` from whatever the stream delivers with NO check
 // against an expected size, and the media upload is trusted as soon as

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import sharp from 'sharp';
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const clean = (v, n = 60) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);

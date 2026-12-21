@@ -27,7 +27,7 @@
 // streamed to disk (dl.js downloadWithRetry) and sent from disk.
 // Delivery is react-only (⏳ while working, ✅ when sent) — no
 // "Downloading..." text message.
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { downloadWithRetry, formatBytes, sanitizeFileName, detectFileKind, MAX_BYTES } from './dl.js';
 import { unlink } from 'node:fs/promises';
@@ -401,16 +401,16 @@ async function sendFormatCard(c, session, target) {
   const itemLabel = (!isAlbum && session.mode === 'results')
     ? (index + 1) + ' of ' + session.items.length : '';
   const caption = formatCardText(session.post, item, sizeBytes, isAlbum, session.items.length, itemLabel);
-  const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
+  const btn = new Button(c.sock).setBody(caption).setFooter('');
   if (isAlbum) {
-    btn.addReply('🖼️ Photos', 'th:' + session.id + ':fmt:album:photo');
-    btn.addReply('📄 Documents', 'th:' + session.id + ':fmt:album:doc');
+    btn.reply('🖼️ Photos', 'th:' + session.id + ':fmt:album:photo');
+    btn.reply('📄 Documents', 'th:' + session.id + ':fmt:album:doc');
   } else if (item.type === 'video') {
-    btn.addReply('🎬 Video', 'th:' + session.id + ':fmt:' + (index + 1) + ':video');
-    btn.addReply('📄 Document', 'th:' + session.id + ':fmt:' + (index + 1) + ':doc');
+    btn.reply('🎬 Video', 'th:' + session.id + ':fmt:' + (index + 1) + ':video');
+    btn.reply('📄 Document', 'th:' + session.id + ':fmt:' + (index + 1) + ':doc');
   } else {
-    btn.addReply('🖼️ Photo', 'th:' + session.id + ':fmt:' + (index + 1) + ':photo');
-    btn.addReply('📄 Document', 'th:' + session.id + ':fmt:' + (index + 1) + ':doc');
+    btn.reply('🖼️ Photo', 'th:' + session.id + ':fmt:' + (index + 1) + ':photo');
+    btn.reply('📄 Document', 'th:' + session.id + ':fmt:' + (index + 1) + ':doc');
   }
   const sent = await btn.send(c.jid, { quoted: c.m });
   const current = get(sessions, keyOf(c));

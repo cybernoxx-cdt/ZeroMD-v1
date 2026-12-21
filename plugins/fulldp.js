@@ -2,13 +2,9 @@
 // 🖼️ FULL PROFILE PICTURE (No Crop, Dominant Background)
 // =================================================
 import sharp from 'sharp';
-import * as B from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
-const downloadContentFromMessage =
-    B.downloadContentFromMessage ||
-    B.default?.downloadContentFromMessage ||
-    B.default?.default?.downloadContentFromMessage;
 
 const BOT_NAME = '𝗚𝖮𝖣 𝗩𝖮𝖨𝖯 𝗠𝖣';
 

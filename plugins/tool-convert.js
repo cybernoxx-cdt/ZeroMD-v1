@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 function unwrap(x){for(let i=0;i<8;i++){const n=x?.ephemeralMessage?.message||x?.viewOnceMessage?.message||x?.viewOnceMessageV2?.message||x?.documentWithCaptionMessage?.message;if(!n)break;x=n;}return x||{};}
 function quoted(ctx){const msg=unwrap(ctx.m?.message);const info=msg.extendedTextMessage?.contextInfo||{};const q=unwrap(info.quotedMessage);for(const k of ['stickerMessage','imageMessage','videoMessage','audioMessage'])if(q[k])return {kind:k.replace('Message','').toLowerCase(),data:q[k]};return null;}
 async function download(data,kind){const stream=await downloadContentFromMessage(data,kind);const chunks=[];let size=0;for await(const x of stream){const b=Buffer.from(x);size+=b.length;if(size>20*1024*1024)throw new Error('Media exceeds 20 MB');chunks.push(b);}if(!size)throw new Error('Empty media');return Buffer.concat(chunks);}

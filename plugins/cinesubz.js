@@ -1,5 +1,6 @@
 // Zero MD — CineSubz TV quality picker + real WhatsApp MP4 document delivery
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
 import { sendCarousel, carouselCard } from '../lib/carousel.js';
@@ -156,13 +157,21 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   // list below — nothing breaks.
   if (!sent && options.buttons && rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS && !sections.length) {
     try {
-      const btn = new MB.Button(c.sock).setBody(text).setFooter('✦ Zero MD');
-      if (posterBuffer) btn.setImage(posterBuffer, { mimetype: posterMime });
+      const btn = new Button(c.sock).setBody(text).setFooter('✦ Zero MD');
+      // Dnuz Button.setImage() stores the URL verbatim (no internal
+      // upload), so the poster Buffer is pre-uploaded first; a failed
+      // upload must not kill the buttons — they send without an image.
+      if (posterBuffer) {
+        try {
+          const img = await prepareButtonImage(c.sock, posterBuffer);
+          btn.setImage(img.url, img);
+        } catch { /* bad poster — buttons still send without an image */ }
+      }
       for (const row of rows) {
         const base = String(row.title || '').replace(/^\d+\.\s*/, '');
         const desc = String(row.description || '');
         const label = desc && base !== desc && !base.includes(desc) && !desc.includes(base) ? base + ' • ' + desc : base;
-        btn.addReply(clean(label, 24), row.id);
+        btn.reply(clean(label, 24), row.id);
       }
       sent = await btn.send(c.jid, { quoted: c.m });
     } catch (buttonError) {
@@ -486,13 +495,13 @@ async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) 
   let sent;
   if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
     try {
-      const btn = new MB.Button(c.sock).setBody(caption).setFooter('✦ Zero MD');
+      const btn = new Button(c.sock).setBody(caption).setFooter('✦ Zero MD');
       if (imageUrl) btn.setImage(imageUrl);
       for (const row of rows) {
         const base = String(row.title || '').replace(/^\d+\.\s*/, '');
         const desc = String(row.description || '');
         const label = desc && base !== desc && !base.includes(desc) && !desc.includes(base) ? base + ' • ' + desc : base;
-        btn.addReply(clean(label, 24), row.id);
+        btn.reply(clean(label, 24), row.id);
       }
       sent = await btn.send(c.jid, { quoted: c.m });
     } catch (buttonError) {

@@ -27,7 +27,7 @@
 // Reply shape (2026-12-15): NO pair-site link anywhere in the reply,
 // everything in ONE message — the card (`` ` `` + **bold**) plus a
 // Copy button using the same nativeFlow `{text, copy}` shape as
-// .alive's "Copy Owner Number" button (proven live on Elaina 1.4.7).
+// .alive's "Copy Owner Number" button (proven live on the previous engine).
 // The old bare-code second message is gone.
 
 const PAIR_SITE = 'https://shaviya-session-generator-production-a24111a5.up.railway.app';

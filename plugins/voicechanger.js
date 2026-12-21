@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 const MAX_INPUT_BYTES = 25 * 1024 * 1024;
 const EFFECTS = {

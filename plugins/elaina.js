@@ -1,7 +1,7 @@
 // Zero MD features: album messages, channel helpers, call links,
 // profile photo, and group calls. Owner-only where the action changes the
 // linked account or starts a call.
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 const HELP = (prefix) => [
     '✨ *ZERO MD FEATURES*',
@@ -120,19 +120,31 @@ export default {
             if (action === 'gcall') {
                 if (!isOwner) return reply('🔒 Owner only.');
                 if (!jid.endsWith('@g.us')) return reply('👥 Use .gcall inside a group.');
-                // Reuse the manual-call media pipeline through the shared
-                // command state is not exposed to plugins, so group calls
-                // require an explicit media URL argument for now.
+                // HONEST LIMIT: the engine has NO true group-call API, so
+                // .gcall is a MULTI-DIAL (see lib/dnuz-voip.js): every
+                // group member (except the bot) is dialled as a separate
+                // 1:1 call playing the same media. Members do NOT hear
+                // each other. The per-member outcome is reported from
+                // call.results — members past the concurrent-call capacity
+                // are NOT dialled, and the reply says so.
                 const url = rest.find(value => /^https?:\/\/\S+$/i.test(value));
                 if (!url) {
-                    return reply(`👥 *GROUP CALL*\n\nUsage: \`${prefix}gcall <audio-or-video-url>\`\nThe call plays that media to the group and ends when it finishes.`);
+                    return reply(`👥 *GROUP CALL (MULTI-DIAL)*\n\nUsage: \`${prefix}gcall <audio-or-video-url>\`\nDials every group member (except the bot) as a separate 1:1 call playing the same media — members do NOT hear each other, because the engine has no true group-call API. The call ends when the media finishes.`);
                 }
                 if (typeof ctx.state?.dialGroup !== 'function') {
                     return reply('⚠️ Group call is unavailable in this runtime. No call was started.');
                 }
-                await reply('📞 Starting group call…');
+                await reply('📞 Starting a group multi-dial for this group…');
                 const call = await ctx.state.dialGroup(jid, url);
-                return reply('✅ Group call started: ' + (call.callId || call.id || 'active'));
+                const results = Array.isArray(call?.results) ? call.results : [];
+                const dialled = results.filter(r => r.call).length;
+                const total = results.length;
+                let text = `✅ Group multi-dial started — ${dialled}/${total} member(s) dialled as separate 1:1 calls.`;
+                if (dialled < total) {
+                    text += `\n⚠️ ${total - dialled} member(s) were NOT dialled (concurrent-call capacity reached — raise CALL_LIMIT to dial more).`;
+                }
+                text += '\nℹ️ Members do NOT hear each other — this is a multi-dial, not a true group call.';
+                return reply(text);
             }
 
             return reply(HELP(prefix));

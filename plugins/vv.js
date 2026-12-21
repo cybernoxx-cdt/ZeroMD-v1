@@ -11,7 +11,7 @@
 // the owner's request; the same-chat reply was then removed too, leaving
 // the bot-inbox copy as the only destination.
 //
-// HOW VIEW-ONCE WORKS (Dec 2026, verified against Elaina 1.4.7 source):
+// HOW VIEW-ONCE WORKS (Dec 2026, verified against Dnuz 0.2.3 source):
 // A view-once message arrives wrapped in viewOnceMessage / viewOnceMessageV2 /
 // viewOnceMessageV2Extension (possibly inside ephemeralMessage). The inner
 // media node carries mediaKey + directPath + url, and it can be downloaded
@@ -19,8 +19,8 @@
 // — BUT ONLY IF the content actually arrived. Since WhatsApp's Nov 2026
 // change, view-once content is NOT fanned out to web-class linked devices:
 // the socket only gets an empty envelope (key.isViewOnce, no message field)
-// and Elaina ACKs/drops the view_once_unavailable_fanout
-// (src/Socket/messages-recv.js). This bot connects as a web-class device,
+// and Dnuz ACKs/drops the view_once_unavailable_fanout
+// (src/socket/messages-recv.js:1383). This bot connects as a web-class device,
 // so withheld view-once media can never be recovered by code — the account
 // must be re-paired as an Android device (Browsers.android) for WhatsApp to
 // deliver it.
@@ -37,7 +37,7 @@
 // getCachedMessage — do not keep a second copy here. The cache matters:
 // WhatsApp strips url/mediaKey/directPath from QUOTED copies, so .vv must
 // download from the ORIGINAL message the bot received while online.
-import { downloadContentFromMessage, downloadMediaMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage, downloadMediaMessage } from '@dnuzi/baileys';
 import pino from 'pino';
 import { unwrapMessage, containsViewOnce } from '../lib/unwrap.js';
 

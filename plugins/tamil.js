@@ -8,7 +8,7 @@
 // rows + PAGES rows; the numbered text list lives in the same message —
 // no separate nav-buttons message) -> pick a movie -> ONE details
 // message (poster header + details + quality buttons in a single
-// MB.Button send) -> pick a quality -> the resolved link is HEAD-checked
+// Button send) -> pick a quality -> the resolved link is HEAD-checked
 // first (a dead CDN file never starts a fake download; a fresh /dl
 // re-resolve and the movie's other qualities are tried before giving
 // up) -> direct MP4, streamed to disk, sent as a document. ONE status
@@ -26,7 +26,8 @@
 // can still get it. Files up to 2 GB are streamed to disk (dl.js
 // downloadWithRetry) and sent as a document with a progress message.
 // Requires SUPUN_API_KEY in the runtime environment (GitHub secret).
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { downloadWithRetry, formatBytes, MAX_BYTES, parseDlUrl, sanitizeFileName } from './dl.js';
 import { smartTruncateTitle, fullTitleDescription } from '../lib/native-list-titles.js';
@@ -270,6 +271,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'tm:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
+        rowId: 'tm:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
         // One shared rule (lib/native-list-titles.js): the title is
         // shortened at a word boundary, the FULL title rides in the
         // description — so the whole movie name is always visible.
@@ -283,6 +285,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'tm:' + session.id + ':' + row.id,
+        rowId: 'tm:' + session.id + ':' + row.id,
         title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
@@ -438,10 +441,10 @@ async function showDetails(c, session, item) {
   const current = get(sessions, keyOf(c));
   const caption = detailsCaption(info);
   // ONE message: poster as the header, details + quality list as the
-  // body, quality options as quick-reply buttons (MB.Button supports an
+  // body, quality options as quick-reply buttons (Button supports an
   // image header — the same shape CineSubz already uses for quality
   // pickers). No second "quality buttons" message. The poster is
-  // downloaded once into a Buffer first (MB.Button fetches an image URL
+  // downloaded once into a Buffer first (Button fetches an image URL
   // itself at send time, so a dead poster URL would fail the whole
   // combined send); if the poster is unavailable the Button still goes
   // out with body + buttons, and the plain poster/text message is the
@@ -465,10 +468,18 @@ async function showDetails(c, session, item) {
   }
   if (info.downloads.length) {
     try {
-      const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
-      if (posterBuffer) btn.setImage(posterBuffer, { mimetype: 'image/jpeg' });
+      const btn = new Button(c.sock).setBody(caption).setFooter('');
+      // Dnuz Button.setImage() stores the URL verbatim (no internal
+      // upload), so the poster Buffer is pre-uploaded first; a failed
+      // upload must not kill the buttons — they send without an image.
+      if (posterBuffer) {
+        try {
+          const img = await prepareButtonImage(c.sock, posterBuffer);
+          btn.setImage(img.url, img);
+        } catch { /* bad poster — send the buttons without an image */ }
+      }
       info.downloads.slice(0, MAX_QUALITY_BUTTONS).forEach((d, i) => {
-        btn.addReply('📥 ' + d.quality + (d.size ? ' • ' + d.size : ''), 'tm:' + current.id + ':q:' + (i + 1));
+        btn.reply('📥 ' + d.quality + (d.size ? ' • ' + d.size : ''), 'tm:' + current.id + ':q:' + (i + 1));
       });
       const sent = await btn.send(c.jid, { quoted: c.m });
       trackPromptId(c, sent?.key?.id, 'quality');

@@ -1,7 +1,7 @@
 // Zero MD — Jilhub search + direct stream delivery (no quality menu).
 // API response parser follows the user's supplied SASA DEV JSON contract.
 // Requires SASA_DEV_API_KEY in the runtime environment.
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
@@ -99,6 +99,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Option') {
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'jil:' + session.id + ':' + (row.id || (start + i + 1)),
+        rowId: 'jil:' + session.id + ':' + (row.id || (start + i + 1)),
         title: clean(row.title, 24),
         description: clean(row.description || '', 72)
       }))
@@ -109,6 +110,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Option') {
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'jil:' + session.id + ':' + row.id,
+        rowId: 'jil:' + session.id + ':' + row.id,
         title: clean(row.title, 24),
         description: clean(row.description || '', 72)
       }))
@@ -134,10 +136,10 @@ async function sendNative(c, text, session, rows, navRows, buttonText) {
 // All Videos lives OUTSIDE the native menu — a separate quick-reply button
 // message directly below it. One tap downloads every video on this page.
 async function sendAllVideosButton(c, session) {
-  const btn = new MB.Button(c.sock)
+  const btn = new Button(c.sock)
     .setBody('📥 *Download all videos on this page*\n\n' + BRAND_LINE)
     .setFooter('')
-    .addReply('📥 All Videos', 'jil:' + session.id + ':all');
+    .reply('📥 All Videos', 'jil:' + session.id + ':all');
   return btn.send(c.jid, { quoted: c.m });
 }
 

@@ -19,7 +19,8 @@
 // requests 403, which is why the carousel thumbnails never verified
 // before: thumbnails are now downloaded as Buffers (with those headers)
 // and handed to the carousel directly, bypassing the referer-less probe.
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard, verifyImageUrl } from '../lib/carousel.js';
 import { spawn } from 'node:child_process';
@@ -194,6 +195,7 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
         // Row ids are self-describing (result:/fmt:) so a tap on an older
         // menu resolves its own item even after the session moved on.
         id: 'ph:' + session.id + ':' + (row.id || (i + 1)),
+        rowId: 'ph:' + session.id + ':' + (row.id || (i + 1)),
         title: clean(row.title, 24),
         description: clean(row.description || '', 72)
       }))
@@ -475,14 +477,24 @@ async function sendQualityCard(c, session, title, options) {
     // on its own, and if the send still throws (image unfetchable) the
     // buttons are retried ONCE without the image. The native list below
     // is only a last resort.
-    const buildButton = (withImage) => {
-      const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
+    // Dnuz Button.setImage() stores the URL verbatim (no internal
+    // upload), so a thumbnail Buffer is pre-uploaded via
+    // prepareButtonImage; a URL string is passed through as-is.
+    const buildButton = async (withImage) => {
+      const btn = new Button(c.sock).setBody(caption).setFooter('');
       if (withImage && (session.thumbBuf || session.thumb)) {
-        try { btn.setImage(session.thumbBuf || session.thumb); }
+        try {
+          if (session.thumbBuf) {
+            const img = await prepareButtonImage(c.sock, session.thumbBuf);
+            btn.setImage(img.url, img);
+          } else {
+            btn.setImage(session.thumb);
+          }
+        }
         catch { /* bad thumbnail — send the buttons without an image */ }
       }
       for (const row of rows) {
-        btn.addReply(clean(row.title, 24), 'ph:' + session.id + ':' + row.id);
+        btn.reply(clean(row.title, 24), 'ph:' + session.id + ':' + row.id);
       }
       return btn;
     };
@@ -494,14 +506,14 @@ async function sendQualityCard(c, session, title, options) {
       }
     };
     try {
-      const sent = await buildButton(true).send(c.jid, { quoted: c.m });
+      const sent = await (await buildButton(true)).send(c.jid, { quoted: c.m });
       recordPrompt(sent);
       return sent;
     } catch (error) {
       console.warn('[PH BUTTONS] Quality buttons with image failed; retrying without image:', clean(error?.message || error, 140));
     }
     try {
-      const sent = await buildButton(false).send(c.jid, { quoted: c.m });
+      const sent = await (await buildButton(false)).send(c.jid, { quoted: c.m });
       recordPrompt(sent);
       return sent;
     } catch (error) {

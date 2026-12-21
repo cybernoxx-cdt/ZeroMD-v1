@@ -1,4 +1,4 @@
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import { saveLatestCallMedia } from '../lib/media-store.js';
 
 function unwrap(message) {

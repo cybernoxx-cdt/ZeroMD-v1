@@ -11,7 +11,7 @@
 // plugin sent for the session (list, nav buttons, story messages), not
 // just the list. Quoting the nav buttons or a story chunk after pick 1
 // used to be silently rejected (pick 1 worked, pick 2 got no response).
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
@@ -127,11 +127,11 @@ async function sendList(c, posts, page) {
 // Quick-reply buttons for paging only — they render on every client.
 // Same ids as the nav handler, one handler for taps and text.
 async function sendNavButtons(c, session) {
-  const btn = new MB.Button(c.sock)
+  const btn = new Button(c.sock)
     .setBody('📖 *Wal Katha — Pages*\n\nTap to turn the page.\n\n' + BRAND_LINE)
     .setFooter('');
-  if (session.page > 1) btn.addReply('← Prev Page', 'wk:' + session.id + ':prev');
-  btn.addReply('Next Page →', 'wk:' + session.id + ':next');
+  if (session.page > 1) btn.reply('← Prev Page', 'wk:' + session.id + ':prev');
+  btn.reply('Next Page →', 'wk:' + session.id + ':next');
   const sent = await btn.send(c.jid, { quoted: c.m });
   trackPromptId(c, sent?.key?.id);
   return sent;

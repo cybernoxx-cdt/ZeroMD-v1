@@ -1,11 +1,15 @@
 // Zero MD — WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
 //
-// Method (verified Dec 2026 against Elaina 1.4.7 source + upstream
-// Baileys 7.2.1 + baileys.wiki "Broadcasts & Stories"):
-//   sock.sendMessage('status@broadcast', { image|video, caption,
+// Method (Dnuz 0.2.3, verified against its source):
+//   sock.sendStatus({ image|video, caption,
 //     contextInfo: { featureEligibilities: { canBeReshared: true } } },
-//     { broadcast: true, statusJidList: audience })
+//     { statusJidList: audience,
+//       additionalAttributes: { addressing_mode: 'pn' } })
+// sendStatus forwards into sendMessage('status@broadcast', ...) with
+// broadcast:true. 479 has NO verified Baileys fix on LID accounts —
+// the owner-only retry below is kept, and a 479 after it means the
+// stanza itself is invalid on this library version; live test only.
 // ONE send for the whole audience. statusJidList is the delivery list:
 // WhatsApp accepts the stanza but shows it to nobody if the list is
 // wrong/empty, so the list must be real contacts + the owner numbers
@@ -27,22 +31,20 @@
 // domain disagrees with the audience's domain (Baileys #2794/#2841;
 // same failure documented in Amarula + the queen-senaya fork, which
 // fixes it by aligning the addressing mode with statusJidList).
-// Elaina 1.4.7 src/Socket/messages-send.js:627-628 defaults the mode
-// to 'lid' for status sends (no group metadata exists for status, and
-// nothing sets addressing_mode) — so the sender key is distributed
-// under meLid while the whole audience/devices are PN. The dnuz-era
-// plugin worked because dnuz 0.1.6 predated the LID-default relay
-// (PN identity throughout). The fix is to force PN addressing on the
-// status send via additionalAttributes: { addressing_mode: 'pn' } —
-// sendMessage passes options.additionalAttributes straight into
-// relayMessage, which reads it FIRST at :627, so the sender identity
-// becomes meId (PN), uniform with the PN audience. The attribute also
-// lands on the stanza itself, the same mechanism Elaina uses for
-// group stanzas. featureEligibilities / broadcast:true / the list
+// Dnuz 0.2.3 src/socket/messages-send.js:629 (and :670) defaults
+// the mode to 'lid' when nothing sets addressing_mode (no group
+// metadata exists for status) — so the sender key is distributed
+// under meLid while the whole audience/devices are PN. The fix is to
+// force PN addressing on the status send via additionalAttributes:
+// { addressing_mode: 'pn' } — sendMessage passes
+// options.additionalAttributes straight into relayMessage, which reads
+// it FIRST, so the sender identity becomes meId (PN), uniform with the
+// PN audience. The attribute also lands on the stanza itself, the same
+// mechanism Dnuz uses for group stanzas. featureEligibilities / broadcast:true / the list
 // size are NOT the cause (featureEligibilities is a real proto field
 // in the wiki's verified example; broadcast:true is ignored by the
 // generator; the old 120-chunk sends failed the same way).
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -273,13 +275,14 @@ export default {
       // 479 (SMAX_INVALID) RETRY: the server rejects the whole stanza
       // when ONE recipient device is stale (a removed linked device
       // still cached — upstream 7.2.1 fixed this by not failing the
-      // whole send on a refused pre-key; Elaina 1.4.7 has no such
-      // handling). On a 479, retry the SAME part with the owner-only
+      // whole send on a refused pre-key; whether Dnuz 0.2.3 carries
+      // that handling is unverified, so the retry below is kept
+      // regardless). On a 479, retry the SAME part with the owner-only
       // audience (own JID + owners): if that acks, the status IS posted
       // (visible to the owner + in My Status) and the full audience was
       // the problem. If it also 479s, the stanza itself is invalid and
-      // the error stands — the remaining fix is the upstream 7.2.2
-      // migration (his decision, not done unasked).
+      // the error stands — 479 has NO verified Baileys fix on LID
+      // accounts; live test only.
       const minimalViewers = (() => {
         const own = normalizePn(sock.user?.id || sock.user?.phoneNumber);
         const set = new Set(own ? [own] : []);
@@ -291,12 +294,16 @@ export default {
       })();
       const sendStatusPart = async (payload, audience) => {
         try {
+          // Dnuz sock.sendStatus(content, { statusJidList, ...options })
+          // — the audience goes in options.statusJidList; sendStatus
+          // forwards the options (incl. additionalAttributes) into
+          // sendMessage('status@broadcast', ...) with broadcast:true.
           // addressing_mode 'pn' is REQUIRED (see header): without it the
           // relay defaults the sender-key identity to meLid while the
           // audience is PN, and WhatsApp nacks the stanza with 400.
-          const sent = await sock.sendMessage('status@broadcast',
+          const sent = await sock.sendStatus(
             { ...payload, contextInfo: { featureEligibilities: { canBeReshared: true } } },
-            { broadcast: true, statusJidList: audience, additionalAttributes: { addressing_mode: 'pn' } });
+            { statusJidList: audience, additionalAttributes: { addressing_mode: 'pn' } });
           const id = sent?.key?.id;
           if (!id) throw new Error('WhatsApp returned no message key for the status upload.');
           await waitForServerAck(sock, id);

@@ -9,7 +9,7 @@
 // for the whole audience, server-ack gate (waitForMessage, 25s), forced
 // addressing_mode 'pn' (the 400 fix), 90s split, and the 479 owner-only
 // retry (see .upstatus for the full method notes).
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -500,13 +500,14 @@ export default {
       // 479 (SMAX_INVALID) RETRY: the server rejects the whole stanza
       // when ONE recipient device is stale (a removed linked device
       // still cached — upstream 7.2.1 fixed this by not failing the
-      // whole send on a refused pre-key; Elaina 1.4.7 has no such
-      // handling). On a 479, retry the SAME part with the owner-only
+      // whole send on a refused pre-key; whether Dnuz 0.2.3 carries
+      // that handling is unverified, so the retry below is kept
+      // regardless). On a 479, retry the SAME part with the owner-only
       // audience (own JID + owners): if that acks, the status IS posted
       // (visible to the owner + in My Status) and the full audience was
       // the problem. If it also 479s, the stanza itself is invalid and
-      // the error stands — the remaining fix is the upstream 7.2.2
-      // migration (his decision, not done unasked).
+      // the error stands — 479 has NO verified Baileys fix on LID
+      // accounts; live test only.
       const minimalViewers = (() => {
         const own = normalizePn(sock.user?.id || sock.user?.phoneNumber);
         const set = new Set(own ? [own] : []);
@@ -518,12 +519,16 @@ export default {
       })();
       const sendStatusPart = async (payload, audience) => {
         try {
+          // Dnuz sock.sendStatus(content, { statusJidList, ...options })
+          // — the audience goes in options.statusJidList; sendStatus
+          // forwards the options (incl. additionalAttributes) into
+          // sendMessage('status@broadcast', ...) with broadcast:true.
           // addressing_mode 'pn' is REQUIRED (see header): without it the
           // relay defaults the sender-key identity to meLid while the
           // audience is PN, and WhatsApp nacks the stanza with 400.
-          const sent = await sock.sendMessage('status@broadcast',
+          const sent = await sock.sendStatus(
             { ...payload, contextInfo: { featureEligibilities: { canBeReshared: true } } },
-            { broadcast: true, statusJidList: audience, additionalAttributes: { addressing_mode: 'pn' } });
+            { statusJidList: audience, additionalAttributes: { addressing_mode: 'pn' } });
           const id = sent?.key?.id;
           if (!id) throw new Error('WhatsApp returned no message key for the status upload.');
           await waitForServerAck(sock, id);

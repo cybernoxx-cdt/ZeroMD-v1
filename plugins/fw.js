@@ -2,8 +2,8 @@
 //
 // Primary path: the bot's own Baileys library already has the forward
 // built in — `sock.sendMessage(target, { forward: msg, force: true })`
-// calls `generateForwardMessageContent` (Elaina 1.4.7
-// src/Utils/messages.js, same function as upstream Baileys 7.2.2
+// calls `generateForwardMessageContent` (Dnuz 0.2.3
+// src/utils/message-compose.js, same function as upstream Baileys 7.2.2
 // src/Utils/messages.ts:347, baileys.wiki). That is the super method:
 // it normalizes the content (unwraps ephemeral / view-once /
 // documentWithCaption / edited / botForwarded and 30 more wrapper
@@ -30,7 +30,7 @@
 // view-once media was already consumed, its directPath is dead and the
 // probe reports it honestly instead of sending a broken message.
 
-import { downloadContentFromMessage, normalizeMessageContent } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage, normalizeMessageContent } from '@dnuzi/baileys';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const MAX_REUPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB in-memory cap for the re-upload fallback

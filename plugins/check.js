@@ -2,26 +2,20 @@
 // Primary path (fast, low-risk): in-socket probes over the bot's own session —
 //   batched sock.onWhatsApp() (registry) + sock.getUSyncDevices() (identity keys)
 //   + the public api.whatsapp.com send page (profile photo/name).
-// The unofficial v2/exist registration endpoint + GraphQL appeal status is only
-// a second stage, used when the probes disagree or ban date/appeal details are
-// needed (only exist returns an appeal_token for banned numbers).
+// Ground truth: the v2/exist registration endpoint via lib/check-status.js
+// (checkStatusWA — registration-endpoint only, using the ported
+// mobileRegisterExists / parsePhoneNumberParts in lib/dnuz-compat.js).
+// No GraphQL ban lookup: the GraphQL appeal-status lookup was REMOVED at the
+// user's word (Dec 17) and must never be re-added — for a banned number the
+// ban DATE and appeal STATUS are therefore not available, only the banned
+// verdict + violation type. The probes alone CANNOT tell banned from active
+// (a banned number can still show exists:true, live device keys and a public
+// profile), so a verdict from the endpoint is high confidence and a
+// probes-only verdict is always low confidence, said plainly.
 // Usage:  .check 94771234567     |     .check 94771234567,94777654321   (up to 10)
-import * as B from '@rexxhayanasi/elaina-baileys';
+import { checkStatusWA } from '../lib/check-status.js';
 
 const MAX_NUMBERS = 10;
-const ENDPOINT = 'https://v.whatsapp.net/v2/exist';
-const GRAPHQL = 'https://graph.whatsapp.com/graphql';
-// Env-only: the previous hardcoded token was published in this public repo.
-const GQL_TOKEN = process.env.WHATSAPP_GQL_TOKEN || '';
-const GQL_DOC = process.env.WHATSAPP_GQL_DOC_ID || '25573756098908502';
-// Current client builds (2.26.x, Oct 2026) — older UAs get "old_version" more often.
-const USER_AGENTS = [
-    'WhatsApp/2.26.41.6 Android/15 Device/Samsung-SM-S938B',
-    'WhatsApp/2.26.20.80 iOS/26.1 Device/Apple-iPhone_17',
-    'WhatsApp/2.25.20.78 iOS/18.3.1 Device/Apple-iPhone_15',
-    'WhatsApp/2.24.20.85 Android/13 Device/Samsung-SM-S911B',
-];
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // --- Caching / throttling (replaces the old global 30s cooldown) ---
 // Per-number result cache: banned 24h, active 6h, errors 10 min.
@@ -29,106 +23,6 @@ const resultCache = new Map(); // digits -> { at, ttlMs, result }
 const inflight = new Map(); // digits -> Promise
 const senderCooldown = new Map(); // sender -> last check at
 const SENDER_COOLDOWN_MS = 10000;
-let existLockoutUntil = 0;
-let existLockoutMs = 5 * 60 * 1000;
-
-const TWO = new Set('20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98'.split(' '));
-function splitNumber(digits) {
-    if (digits[0] === '1' || digits[0] === '7') return { cc: digits[0], nn: digits.slice(1) };
-    if (TWO.has(digits.slice(0, 2))) return { cc: digits.slice(0, 2), nn: digits.slice(2) };
-    return { cc: digits.slice(0, 3), nn: digits.slice(3) };
-}
-
-// One stable identity per process for the exist fallback — a fresh random
-// identity on every check is exactly what registration abuse detection flags.
-let stableCreds = null;
-function getFallbackCreds(sock) {
-    const real = sock?.authState?.creds;
-    if (real?.noiseKey?.public && real?.signedIdentityKey?.public) return real;
-    stableCreds ||= B.initAuthCreds();
-    return stableCreds;
-}
-
-function buildQuery(creds, cc, nn) {
-    const regid = Buffer.alloc(4); regid.writeInt32BE(creds.registrationId || 0);
-    const skid = Buffer.alloc(3); skid.writeInt16BE(creds.signedPreKey?.keyId || 1);
-    const p = {
-        cc, in: nn, Rc: '0', lg: 'en', lc: 'GB', mistyped: '6',
-        authkey: Buffer.from(creds.noiseKey.public).toString('base64url'),
-        e_regid: regid.toString('base64url'),
-        e_keytype: 'BQ',
-        e_ident: Buffer.from(creds.signedIdentityKey.public).toString('base64url'),
-        e_skey_id: skid.toString('base64url'),
-        e_skey_val: Buffer.from(creds.signedPreKey.keyPair.public).toString('base64url'),
-        e_skey_sig: Buffer.from(creds.signedPreKey.signature).toString('base64url'),
-        fdid: creds.phoneId, network_ratio_type: '1', expid: creds.deviceId, simnum: '1', hasav: '2',
-    };
-    return Object.entries(p).filter(([, v]) => v != null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-}
-
-async function banDetails(token) {
-    if (!GQL_TOKEN || !GQL_DOC) return null;
-    try {
-        const res = await fetch(GRAPHQL, {
-            method: 'POST',
-            headers: { 'User-Agent': USER_AGENTS[1], 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                variables: JSON.stringify({ app_id: 'dev.app.id', request_token: token }),
-                access_token: GQL_TOKEN, doc_id: GQL_DOC, lang: 'en_GB',
-            }),
-            signal: AbortSignal.timeout(15000),
-        });
-        const j = await res.json().catch(() => ({}));
-        return j?.data?.whatsapp_support_ban_appeal_status || null;
-    } catch { return null; }
-}
-
-// Second stage only: v2/exist. Returns null when the endpoint is locked out.
-async function existCheck(sock, digits) {
-    if (Date.now() < existLockoutUntil) return null;
-    const { cc, nn } = splitNumber(digits);
-    const out = { number: '+' + digits, status: 'error', detail: '', ban: null };
-    const qs = buildQuery(getFallbackCreds(sock), cc, nn);
-    for (const ua of USER_AGENTS) {
-        let res, json;
-        try {
-            res = await fetch(`${ENDPOINT}?${qs}`, { headers: { 'User-Agent': ua, Accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
-            json = await res.json().catch(() => null);
-        } catch (e) {
-            out.detail = `Network: ${e?.cause?.code || e?.message || 'network error'}`;
-            return out;
-        }
-        if (!json) { out.detail = `HTTP ${res.status}, response was not JSON`; continue; }
-        if (json.reason === 'old_version') { out.status = 'endpoint_dead'; out.detail = 'old_version'; return out; }
-        if (json.appeal_token) {
-            const d = await banDetails(json.appeal_token);
-            const permanent = d?.status === 'BANNED';
-            out.status = 'banned';
-            out.ban = {
-                type: permanent ? 'permanent' : 'temporary',
-                violation: json.violation_type || null,
-                canAppeal: !permanent,
-                date: d?.ban_time ? new Date(d.ban_time * 1000).toISOString().slice(0, 10) : null,
-                appeal: d?.status || null,
-            };
-            return out;
-        }
-        if (json.custom_block_screen) { out.status = 'blocked'; return out; }
-        if (['temporarily_unavailable', 'no_routes', 'too_recent', 'too_many'].includes(json.reason)) {
-            out.status = 'rate_limited'; out.detail = json.reason;
-            existLockoutUntil = Date.now() + existLockoutMs;
-            existLockoutMs = Math.min(30 * 60 * 1000, existLockoutMs * 3);
-            return out;
-        }
-        if (json.reason === 'incorrect' || (res.ok && ['ok', 'sent'].includes(json.status))) {
-            existLockoutMs = 5 * 60 * 1000;
-            out.status = 'active'; return out;
-        }
-        out.detail = `reason=${json.reason || '-'} status=${json.status || '-'} http=${res.status}`;
-        return out;
-    }
-    return out;
-}
 
 // Public send page: active numbers show a real name + profile photo,
 // banned numbers show the generic page. Plain public fetch, no auth.
@@ -167,34 +61,44 @@ async function checkNumber(sock, digits) {
             devices = Array.isArray(devs) ? devs.length : 0;
             // Ground truth first: the probes CANNOT tell banned from active —
             // a permanently banned number can still show exists:true, live
-            // device keys and a public profile. Only v2/exist returns an
-            // appeal_token for banned numbers, so it decides every verdict
-            // when it answers (cached per number, so volume stays low).
-            const second = await existCheck(sock, digits);
-            if (second) {
-                if (second.status === 'banned') { Object.assign(out, second, { confidence: 'high' }); }
-                else if (second.status === 'active') { out.status = 'active'; out.confidence = 'high'; out.detail = 'Confirmed by registration endpoint.'; }
-                else if (second.status === 'blocked') { out.status = 'blocked'; out.confidence = 'high'; }
-                else if (second.status === 'endpoint_dead') {
-                    // v2/exist rejects every client version from this runner —
-                    // it cannot confirm anything. Fall back to probes, low
-                    // confidence, and say so plainly.
-                    if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Registration endpoint rejects this client (old_version) — probes only, could be banned.'; }
-                    else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint dead).'; }
-                    else { out.status = 'error'; out.detail = 'Registration endpoint unavailable (old_version) and probes disagreed.'; }
-                }
-                else if (second.status === 'rate_limited') {
-                    // Fall back to probes, but NEVER claim high confidence:
-                    // probes alone misread banned numbers as active.
-                    if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Registration endpoint throttled — probes only, could be banned.'; }
-                    else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint throttled).'; }
-                    else { out.status = 'rate_limited'; out.detail = second.detail || 'Registration endpoint throttled — try again later.'; }
-                } else { out.status = 'error'; out.detail = second.detail || 'Registration endpoint gave no verdict.'; }
+            // device keys and a public profile. Only the registration
+            // endpoint decides a banned verdict, so it decides every
+            // verdict when it answers (cached per number, so volume stays low).
+            let second = null;
+            try {
+                second = await checkStatusWA(digits);
+            } catch (e) {
+                second = { status: 'error', detail: e?.message || 'registration check failed' };
+            }
+            if (second.status === 'banned') {
+                const info = second.banInfo || {};
+                out.status = 'banned';
+                out.confidence = 'high';
+                out.ban = {
+                    type: 'unknown',
+                    violation: info.violationType || null,
+                    canAppeal: info.canAppeal !== false,
+                    date: null,
+                    appeal: null,
+                };
+            } else if (second.status === 'active') {
+                out.status = 'active';
+                out.confidence = 'high';
+                out.detail = 'Confirmed by registration endpoint.';
+            } else if (second.status === 'blocked') {
+                out.status = 'blocked';
+                out.confidence = 'high';
+            } else if (second.status === 'rate_limited') {
+                // Fall back to probes, but NEVER claim high confidence:
+                // probes alone misread banned numbers as active.
+                if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Registration endpoint throttled — probes only, could be banned.'; }
+                else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint throttled).'; }
+                else { out.status = 'rate_limited'; out.detail = 'Registration endpoint throttled — try again later.'; }
             } else {
-                // Endpoint cooling down — probes only, low confidence.
-                if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Probes only (endpoint cooling down) — could be banned.'; }
-                else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint cooling down).'; }
-                else { out.status = 'error'; out.detail = 'Probes disagreed and endpoint is cooling down — try again.'; }
+                // Endpoint error / unknown — probes only, low confidence.
+                if (exists === true && devices >= 1) { out.status = 'active'; out.confidence = 'low'; out.detail = 'Registration endpoint unavailable — probes only, could be banned.'; }
+                else if (exists === false && devices === 0) { out.status = 'banned'; out.confidence = 'low'; out.detail = 'No registry record, no devices, no public profile (endpoint unavailable).'; }
+                else { out.status = 'error'; out.detail = second.detail || 'Registration endpoint gave no verdict.'; }
             }
         } catch (e) {
             out.detail = e?.message || 'check failed';
@@ -223,6 +127,7 @@ function format(r) {
     if (r.confidence) l.push(`🎯 Confidence: ${r.confidence}${r.cached ? ' (cached)' : ''}`);
     if (r.ban) {
         l.push(`⛔ Type: ${r.ban.type}`);
+        if (r.ban.type === 'unknown') l.push(`🗓️ Ban date / appeal detail: not available for this check`);
         if (r.ban.violation) l.push(`📄 Violation type: ${r.ban.violation}`);
         if (r.ban.date) l.push(`🗓️ Ban date: ${r.ban.date}`);
         l.push(`📝 Can appeal: ${r.ban.canAppeal ? 'Yes' : 'No'}`);

@@ -3,6 +3,12 @@
 //  config.js / SESSION_ID එකෙන් WhatsApp session එක ./session folder එකට restore කරනවා.
 //  Supported: Base64 (creds JSON) | raw creds.json content | MEGA link (url හෝ ID#KEY)
 //             | MongoDB (mongo&<token>, saved by shaviya-session-generator)
+//
+//  Dnuz note: this file imports no Baileys package, so the engine switch
+//  needs no functional change here. The on-disk auth layout
+//  (creds.json + app-state-sync-key-*.json under ./session) is the same
+//  shape @dnuzi/baileys' useMultiFileAuthState reads, and the `mongo&`
+//  branch below resolves through Mongoose exactly as before.
 // ============================================================
 
 import fs from 'fs';

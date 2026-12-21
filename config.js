@@ -63,13 +63,11 @@ export default {
         footer: '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
     },
 
-    voip: {
-        logLevel: 'warn',
-        // Conservative single-call mode reduces simultaneous call signaling on one linked device.
-        // Keep this at 1 unless the account has been verified stable with VoIP.
-        maxConcurrentCalls: 1,
-        callResolution: '480p',
-    },
+    // NOTE (Dnuz migration): the old `voip:` block (logLevel,
+    // maxConcurrentCalls, callResolution) was removed with the old VoIP
+    // system. Dnuz VoIP settings live in the adapter (lib/dnuz-voip.js,
+    // VoIP phase) + MongoDB `zeromd_voip_settings`. The concurrent-call
+    // cap is CALL_LIMIT env (default 1, hard cap 50) in index.js.
 
     autoCallDefault: true,
 };

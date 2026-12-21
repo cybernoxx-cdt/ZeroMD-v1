@@ -1,5 +1,5 @@
 // .link — upload replied WhatsApp media to DNUZ and return its public URL.
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 const BASE = ((ctx) => (ctx?.config?.hosts?.dnuzApiBase || process.env.DNUZ_API_BASE || 'https://db.dnuz.top'));
 const LINK_EXPIRY_SECONDS = 7 * 24 * 3600; // links expire after 7 days (was: never)
@@ -111,6 +111,19 @@ export default {
             if (!completeResponse.ok || complete.error) {
                 throw new Error(complete.error || `DNUZ complete failed (HTTP ${completeResponse.status})`);
             }
+
+            // Batch 11: persist the bytes just uploaded in the VoIP media
+            // cache under the minted URL, so .set-audio/.set-video (and
+            // dial-time playback) find the file locally instead of
+            // re-downloading it from file.dnuz.top (which 403s the runner
+            // intermittently). Best-effort only — a failure here never breaks
+            // the upload reply, and the cache only ever holds real bytes.
+            try {
+                if (found.type === 'audio' || found.type === 'video') {
+                    const { getVoipRuntime } = await import('../lib/dnuz-voip.js');
+                    getVoipRuntime()?.registerCachedMedia?.(presign.url, buffer, found.type);
+                }
+            } catch {}
 
             await ctx.reply(`✅ *Upload completed*
 

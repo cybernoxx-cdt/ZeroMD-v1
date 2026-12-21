@@ -1,6 +1,6 @@
 // .cover — WhatsApp Business cover photo, no crop, full cover.
 // Deep research 2026-12-15 (research_notes/whatsapp-business-cover-photo):
-// Elaina 1.4.7 ships sock.updateCoverPhoto(photo) / removeCoverPhoto(id)
+// Dnuz 0.2.3 ships sock.updateCoverPhoto(photo) / removeCoverPhoto(id)
 // (src/Socket/business.js:73-128): raw bytes -> waUploadToServer
 // (mediaType 'biz-cover-photo') -> IQ w:biz set, business_profile v=3
 // mutation_type=delta, cover_photo {id: fbid, op: 'update', token, ts}.
@@ -15,7 +15,7 @@
 // but there is NO live proof from a Baileys session yet — the first live
 // run is the real test. getBusinessProfile cannot read the cover back,
 // so verification is visual on the phone. Success = ✅ react only.
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,10 +25,10 @@ import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const COVER_WIDTH = 1920;
 const COVER_HEIGHT = 1080;
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
-// Cover photo is a WhatsApp Business feature. Elaina 1.4.7 has no
-// getBusinessProfile to check up front, so a non-Business account is only
-// found out when the w:biz IQ is rejected — show this clean message then,
-// instead of the raw server error.
+// Cover photo is a WhatsApp Business feature. No upfront Business
+// check is done here, so a non-Business account is only found out when
+// the w:biz IQ is rejected — show this clean message then, instead of
+// the raw server error.
 const BUSINESS_ONLY_MSG = '💼 *This feature is only for Business WhatsApp*\n\nCover photo is a WhatsApp Business feature. Switch this number to a Business account to use `.cover`.';
 
 function unwrap(message) {

@@ -1,7 +1,7 @@
 // Zero MD — XNXX search + carousel results + quality buttons.
 // API response parser follows the user's supplied SASA DEV JSON contract.
 // Requires SASA_DEV_API_KEY in the runtime environment.
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCarousel, carouselCard, verifyImageUrl } from '../lib/carousel.js';
 
@@ -102,6 +102,7 @@ function nativeRows(session, rows, title, buttonText = 'Choose Option') {
         // Row ids are self-describing (result:/fmt:) so a tap on an older
         // menu resolves its own item even after the session moved on.
         id: 'xnxx:' + session.id + ':' + (row.id || (i + 1)),
+        rowId: 'xnxx:' + session.id + ':' + (row.id || (i + 1)),
         title: clean(row.title, 24),
         description: clean(row.description || '', 72)
       }))
@@ -326,13 +327,13 @@ async function sendQualityCard(c, session, title, options) {
     // buttons are retried ONCE without the image. The native list below
     // is only a last resort.
     const buildButton = (withImage) => {
-      const btn = new MB.Button(c.sock).setBody(caption).setFooter('');
+      const btn = new Button(c.sock).setBody(caption).setFooter('');
       if (withImage && session.thumb) {
         try { btn.setImage(session.thumb); }
         catch { /* bad thumbnail — send the buttons without an image */ }
       }
       for (const row of rows) {
-        btn.addReply(clean(row.title, 24), 'xnxx:' + session.id + ':' + row.id);
+        btn.reply(clean(row.title, 24), 'xnxx:' + session.id + ':' + row.id);
       }
       return btn;
     };

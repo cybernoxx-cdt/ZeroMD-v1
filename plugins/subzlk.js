@@ -35,7 +35,7 @@
 // same pick arriving twice is deduped per-action (inFlight); the
 // session is never held busy during a delivery.
 // Requires SUPUN_API_KEY in the runtime environment (GitHub secret).
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { downloadWithRetry, formatBytes, MAX_BYTES, sanitizeFileName } from './dl.js';
 import { unlink } from 'node:fs/promises';
@@ -279,6 +279,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       rows: chunk.map((row, i) => ({
         // Row ids are self-describing so a tap on an older menu still resolves.
         id: 'sz:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
+        rowId: 'sz:' + session.id + ':' + (row.id || ('result:' + (start + i + 1))),
         // One shared rule (lib/native-list-titles.js): the title is
         // shortened at a word boundary, the FULL title rides in the
         // description — so the whole movie name is always visible.
@@ -292,6 +293,7 @@ function nativeRows(session, rows, navRows, buttonText = 'Choose Movie') {
       title: 'PAGES',
       rows: navRows.map(row => ({
         id: 'sz:' + session.id + ':' + row.id,
+        rowId: 'sz:' + session.id + ':' + row.id,
         title: smartTruncateTitle(row.title),
         description: clean(row.description || '', 72)
       }))
@@ -352,11 +354,11 @@ async function sendNative(c, text, session, rows, navRows, buttonText) {
 // Quick-reply buttons for paging only — they render on every client
 // (the native PAGES section does not render on Web).
 async function sendNavButtons(c, session) {
-  const btn = new MB.Button(c.sock)
+  const btn = new Button(c.sock)
     .setBody('🎬 *Subzlk — Pages*\n\nTap to turn the page.\n\n' + BRAND_LINE)
     .setFooter('');
-  if (session.page > 1) btn.addReply('← Prev Page', 'sz:' + session.id + ':prev');
-  btn.addReply('Next Page →', 'sz:' + session.id + ':next');
+  if (session.page > 1) btn.reply('← Prev Page', 'sz:' + session.id + ':prev');
+  btn.reply('Next Page →', 'sz:' + session.id + ':next');
   const sent = await btn.send(c.jid, { quoted: c.m });
   trackPromptId(c, sent?.key?.id, 'nav');
   return sent;
@@ -393,11 +395,11 @@ function detailsCaption(info, downloads) {
 // Quality buttons — one per download option (max 4; the rest are
 // reachable by number reply). Labels carry quality + size.
 async function sendQualityButtons(c, session, downloads) {
-  const btn = new MB.Button(c.sock)
+  const btn = new Button(c.sock)
     .setBody('📥 *Download — ' + clean(session.info?.title || 'Subzlk Movie', 60) + '*\n\nPick a quality.\n\n' + BRAND_LINE)
     .setFooter('');
   downloads.slice(0, MAX_QUALITY_BUTTONS).forEach((d, i) => {
-    btn.addReply('📥 ' + d.quality + (d.size ? ' • ' + d.size : ''), 'sz:' + session.id + ':q:' + (i + 1));
+    btn.reply('📥 ' + d.quality + (d.size ? ' • ' + d.size : ''), 'sz:' + session.id + ':q:' + (i + 1));
   });
   const sent = await btn.send(c.jid, { quoted: c.m });
   trackPromptId(c, sent?.key?.id, 'quality');

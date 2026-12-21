@@ -52,7 +52,7 @@ export default {
                 return reply('❌ *Usage:* `' + prefix + 'privacy report 94771234567 spam|inappropriate|offensive`');
             }
             try {
-                // Elaina reportSpam(jid, { flow, source }) sends a chat-level
+                // Dnuz reportSpam(jid, options) sends a chat-level
                 // report only; it does not block or delete the chat. The
                 // reason word is kept for command compatibility/logging.
                 await sock.reportSpam(number + '@s.whatsapp.net');

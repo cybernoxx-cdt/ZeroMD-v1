@@ -15,7 +15,7 @@
 // choice is saved per session as settings.connectNotice:<number>
 // (lib/bconnect.js), DEFAULT ON — no stored row means the card is sent.
 //
-// UI follows the proven v1 patterns: MB.Button quick replies when the
+// UI follows the proven v1 patterns: Button quick replies when the
 // session count fits (<= 4, like .mode), a nativeFlow list when it does
 // not (like cinesubz promptWithButtons), and a plain-text fallback if
 // both fail. Button taps arrive as command text (extractCommandText in
@@ -24,7 +24,7 @@
 // MAIN OWNER ONLY: the dispatcher gates ownerOnly on isOwner (which
 // includes extra owners), so the plugin does its own isMainOwner check
 // and stays silent for everyone else — including extra owners.
-import { MB } from '@rexxhayanasi/elaina-baileys';
+import { Button } from '@dnuzi/baileys';
 import { listAliveSessions, readConnectNotice, writeConnectNotice } from '../lib/bconnect.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
@@ -65,18 +65,18 @@ async function successReact(ctx) {
     await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key);
 }
 
-// Send a menu: MB.Button quick replies when the rows fit, nativeFlow
+// Send a menu: Button quick replies when the rows fit, nativeFlow
 // list when they do not, plain text when both fail. Returns true when
 // something was sent.
 async function sendMenu(ctx, { body, rows, buttonText }) {
     const prefix = ctx.prefix || '.';
-    // Quick replies (rows fit): one MB.Button message.
+    // Quick replies (rows fit): one Button message.
     if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
         try {
-            const btn = new MB.Button(ctx.sock)
+            const btn = new Button(ctx.sock)
                 .setBody(body)
                 .setFooter(FOOTER);
-            for (const row of rows) btn.addReply(row.label, row.id);
+            for (const row of rows) btn.reply(row.label, row.id);
             await btn.send(ctx.jid, { quoted: ctx.m });
             return true;
         } catch (e) {
@@ -92,7 +92,7 @@ async function sendMenu(ctx, { body, rows, buttonText }) {
                 nativeFlow: [{
                     text: buttonText || 'Select',
                     sections: [{ title: 'OPTIONS', rows: rows.map((r) => ({
-                        title: r.label, rowId: r.id, description: r.description || '',
+                        title: r.label, id: r.id, rowId: r.id, description: r.description || '',
                     })) }],
                 }],
             }, { quoted: ctx.m });

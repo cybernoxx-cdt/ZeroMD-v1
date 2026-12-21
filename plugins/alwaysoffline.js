@@ -26,8 +26,9 @@
 //  How it keeps the account offline (SHAVIYA's model): the plugin
 //  re-asserts 'unavailable' on EVERY incoming message, on toggle,
 //  and on connect. That re-assert is what corrects the library leak
-//  (Elaina sends a bare <presence> with no type — i.e. 'available'
-//  — when the push name changes, bypassing all app logic). The bot's
+//  (the previous engine sent a bare <presence> with no type — i.e.
+//  'available' — when the push name changes, bypassing all app logic).
+//  The bot's
 //  'unavailable' does NOT hide the phone's 'available' — presence is
 //  per-device — so Online still shows when the owner opens WhatsApp
 //  on the phone, and only then. Presence-silence (sending nothing)

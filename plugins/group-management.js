@@ -1,6 +1,6 @@
 // Group Management commands. Owner / bot number only — everyone else
 // gets no response at all (silent flag + ownerOnly gate in index.js).
-import { downloadContentFromMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const digits = (v) => String(v || '').replace(/[^0-9]/g, '');

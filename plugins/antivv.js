@@ -1,4 +1,4 @@
-// AntiVV — AUTOMATIC view-once capture for v1 (Elaina 1.4.7).
+// AntiVV — AUTOMATIC view-once capture for v1 (Dnuz 0.2.3).
 //
 // When a view-once message arrives (any chat the bot can read), download
 // the media and forward it to the bot session's own connected-number
@@ -6,25 +6,26 @@
 // to any other chat. Owner-only toggle, DEFAULT ON.
 //   .antivv on | off | status
 //
-// Modelled on v2's plugins/antivv.js but REBUILT for Elaina 1.4.7 —
-// Elaina has NO supunfernando-vip-baileys view-once APIs: there is no
-// sock.getViewOnce, no sock.downloadViewOnce and no viewOnceCache socket
-// option (verified: grep of node_modules/@rexxhayanasi/elaina-baileys
-// finds none of them). The download path here reuses the manual .vv
+// Modelled on v2's plugins/antivv.js but REBUILT for Dnuz 0.2.3 —
+// Dnuz has NO getViewOnce / downloadViewOnce socket methods (those were
+// previous-engine-only). What Dnuz HAS is sock.decryptViewOnce plus a
+// sock.viewOnceCache the library fills on messages.upsert. This plugin
+// keeps V1's own direct-download chain anyway: it reuses the manual .vv
 // recovery chain from plugins/vv.js (downloadMediaMessage with a
 // re-upload request, then plain downloadMediaMessage, then the raw
 // downloadContentFromMessage stream) — the chain that recovered a photo
-// live in Dec 2026.
+// live in Dec 2026, whose primitives all exist on Dnuz. If it ever
+// fails live, the fallback is sock.decryptViewOnce (the V2 pattern).
 //
 // CAPTURE IS FULLY SILENT: no react, no text, nothing sent to any chat
 // except the recovered media to the inbox. A failure logs to the console
 // only. (The .antivv command itself replies like other toggle commands —
 // on/off/status — so the owner can see the state.)
 //
-// Dec 18 v2 AntiVV fixes, adapted to the Elaina path:
+// Dec 18 v2 AntiVV fixes, adapted to the Dnuz path:
 //   (a) Ephemeral-wrapped view-once: the shared unwrapMessage() follows
 //       ephemeral / document-with-caption / viewOnce wrappers down to the
-//       bare media node, which is exactly what Elaina's
+//       bare media node, which is exactly what Dnuz's
 //       downloadMediaMessage expects (same as manual .vv), so no special
 //       unwrapToViewOnce step is needed here.
 //   (b) Retry once: if the first download attempt fails (transient /
@@ -46,7 +47,7 @@ import mongoose from 'mongoose';
 import fs from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
-import { downloadContentFromMessage, downloadMediaMessage } from '@rexxhayanasi/elaina-baileys';
+import { downloadContentFromMessage, downloadMediaMessage } from '@dnuzi/baileys';
 import { unwrapMessage, containsViewOnce } from '../lib/unwrap.js';
 
 const logger = pino({ level: 'silent' });
@@ -206,7 +207,7 @@ async function downloadAttempt(sock, message, media) {
 }
 
 // Test seam: the mock test replaces the download attempt with a fake.
-// Null restores the real Elaina chain.
+// Null restores the real Dnuz chain.
 let downloaderOverride = null;
 export function __setDownloader(fn) { downloaderOverride = fn; }
 const attemptDownload = (sock, message, media) =>
@@ -419,9 +420,10 @@ export async function captureViewOnce(sock, message) {
 export function registerAntiVVHook(sock) {
     if (!sock || hookedSockets.has(sock)) return;
     hookedSockets.add(sock);
-    // Elaina has no getViewOnce / downloadViewOnce / viewOnceCache —
-    // captures use the direct download chain (same as manual .vv).
-    console.log('[ANTIVV] Hook registered (Elaina direct-download path, no library view-once cache)');
+    // Dnuz has no getViewOnce / downloadViewOnce methods — captures
+    // use the direct download chain (same as manual .vv).
+    // sock.decryptViewOnce exists but V1 keeps its own chain (see header).
+    console.log('[ANTIVV] Hook registered (Dnuz direct-download path)');
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const m of messages || []) {
             // A view-once WhatsApp withholds from this device arrives
