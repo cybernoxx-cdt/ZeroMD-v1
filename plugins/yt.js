@@ -336,7 +336,7 @@ function itemFor(s, idx) {
   }
   return null;
 }
-const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+const FOOTER = 'ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
 const boldFont = (t) => String(t || '').replace(/[A-Za-z0-9]/g, (c) => {
   const code = c.charCodeAt(0);
   if (code >= 65 && code <= 90) return String.fromCodePoint(0x1D5D4 + code - 65);
@@ -423,40 +423,42 @@ function kindCard(ctx, flow, item, idx) {
   ]);
 }
 
-// Screenshot-style SONG DL card (Zero MD branding), exactly the layout
-// Savendra gave: boxed headers, bold labels, Powered By + Zero MD footer.
+// SONG DL card — bold labels, code values, italic hint. The footer is NOT
+// a body line: it is the shared native FOOTER constant below
+// (`ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ`), sent as the message's `footer:` field by
+// sendCard/sendList/carousel — once per card, never repeated in the body.
 // Three delivery buttons: Voice Note (ptt), Audio (regular audio),
 // Document (MP3 document).
 function songInfoCard(ctx, flow, item, idx) {
   const lines = [
-    '┌ *🎶 SONG DL 🎶* ┐', '',
-    '┌ *SONG INFO* ┐',
-    '🎵 *Title:* ' + item.title
+    '╭━━━〔 🎶 ' + boldFont('SONG DL') + ' 〕━━━╮', '',
+    '🎵 *Title:* `' + item.title + '`'
   ];
-  if (item.duration) lines.push('⏱️ *Time:* ' + item.duration);
-  if (item.views) lines.push('👁️ *Views:* ' + item.views);
-  if (item.ago) lines.push('🌐 *Ago:* ' + item.ago);
-  if (item.channel) lines.push('👤 *Channel:* ' + item.channel);
-  lines.push('🔗 *Url:* ' + item.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+  if (item.duration) lines.push('⏱️ *Time:* `' + item.duration + '`');
+  if (item.views) lines.push('👁️ *Views:* `' + item.views + '`');
+  if (item.ago) lines.push('🌐 *Ago:* `' + item.ago + '`');
+  if (item.channel) lines.push('👤 *Channel:* `' + item.channel + '`');
+  lines.push('🔗 *Url:* ' + item.source, '', '_Pick a format below to download_');
   return sendCard(ctx, flow, item, lines.join('\n'), [
     { id: 'dl:' + idx + ':audio:voice', text: '🎙️ Voice Note' },
     { id: 'dl:' + idx + ':audio:audio', text: '🎵 Audio' },
     { id: 'dl:' + idx + ':audio:document', text: '📄 Document' }
   ]);
 }
-// Screenshot-style VIDEO DL card. 'options' opens the quality card;
-// 'menu' replies with the .yt help card (handled in onMessage).
+// VIDEO DL card — same style as the song card: bold labels, code values,
+// italic hint. Footer is the shared native FOOTER constant (see the song
+// card comment), not a body line. 'options' opens the quality card; 'menu'
+// replies with the .yt help card (handled in onMessage).
 function videoInfoCard(ctx, flow, item, idx) {
   const lines = [
-    '┌ *🎥 VIDEO DL 🎥* ┐', '',
-    '┌ *VIDEO INFO* ┐',
-    '🎵 *Title:* ' + item.title
+    '╭━━━〔 🎥 ' + boldFont('VIDEO DL') + ' 〕━━━╮', '',
+    '🎵 *Title:* `' + item.title + '`'
   ];
-  if (item.duration) lines.push('⏱️ *Time:* ' + item.duration);
-  if (item.views) lines.push('👁️ *Views:* ' + item.views);
-  if (item.ago) lines.push('🌐 *Ago:* ' + item.ago);
-  if (item.channel) lines.push('👤 *Channel:* ' + item.channel);
-  lines.push('🔗 *Url:* ' + item.source, '', '© Powered By Zero MD', '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+  if (item.duration) lines.push('⏱️ *Time:* `' + item.duration + '`');
+  if (item.views) lines.push('👁️ *Views:* `' + item.views + '`');
+  if (item.ago) lines.push('🌐 *Ago:* `' + item.ago + '`');
+  if (item.channel) lines.push('👤 *Channel:* `' + item.channel + '`');
+  lines.push('🔗 *Url:* ' + item.source, '', '_Tap Select Options to choose a quality_');
   return sendCard(ctx, flow, item, lines.join('\n'), [
     { id: 'dl:' + idx + ':video:options', text: '📋 Select Options' },
     { id: 'dl:' + idx + ':video:menu', text: '🏠 Main Menu' }
@@ -486,12 +488,12 @@ function resultsCard(ctx, flow, input, results) {
   return sendList(ctx, flow, results[0], body, rows, '🎬 SEARCH RESULTS', '🎬 SELECT VIDEO');
 }
 const ytHelpText = (ctx) => [
-  '╭━━━〔 🎧 ' + boldFont('ZERO MD YOUTUBE') + ' 〕━━━╮', '',
+  '╭━━━〔 🎧 ' + boldFont('YOUTUBE') + ' 〕━━━╮', '',
   '🔎 *Search:* `' + ctx.prefix + 'yt <song or video name>`',
   '🔗 *URL:* `' + ctx.prefix + 'yt https://youtu.be/VIDEO_ID`', '',
   '🎵 *Direct audio:* `' + ctx.prefix + 'song <name / URL>`',
   '🎬 *Direct video:* `' + ctx.prefix + 'video <name / URL>`', '',
-  '> ✦ Zero MD'
+  'ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ'
 ].join('\n');
 // Reaction-only progress: no SEARCHING / DOWNLOADING messages any more.
 // ⏳ while working, ✅ when the file is sent, ❌ + error box on failure.
@@ -499,7 +501,7 @@ async function deliver(ctx, s, kind, format) {
   await react(ctx, '⏳');
   const media = await downloadMedia(s.source, kind);
   const name = clean(s.title, 80).replace(/[\\/:*?"<>|]/g, '_') || 'youtube-media';
-  const caption = '╭━━━〔 ✨ ' + boldFont('ZERO MD') + ' 〕━━━╮\n\n🎬 *' + s.title + '*\n' + (metaLine(s) ? metaLine(s) + '\n' : '') + '\n> ✦ Zero MD';
+  const caption = '🎬 *' + s.title + '*\n' + (metaLine(s) ? metaLine(s) + '\n' : '') + '\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
   if (kind === 'audio' && format === 'voice') {
     const voice = await makeVoice(media.buffer);
     await ctx.sock.sendMessage(ctx.jid, { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: ctx.m });
@@ -532,7 +534,7 @@ async function directDownload(ctx, input, kind) {
     (kind === 'audio'
       ? '🎵 *By name:* `' + ctx.prefix + 'song <song name>`\n🔗 *By URL:* `' + ctx.prefix + 'song https://youtu.be/VIDEO_ID`'
       : '🎬 *By name:* `' + ctx.prefix + 'video <video name>`\n🔗 *By URL:* `' + ctx.prefix + 'video https://youtu.be/VIDEO_ID`') +
-    '\n\n> ✦ Zero MD');
+    '\n\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ');
   if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
   try {
     const direct = youtubeUrl(input);

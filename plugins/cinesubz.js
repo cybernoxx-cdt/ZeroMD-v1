@@ -10,6 +10,10 @@ const KEY = process.env.MOCHI_API_KEY || process.env.DNUZ_API_KEY || process.env
 // Quick-reply buttons cap — matches the proven .mode buttons (4 quick
 // replies render). More options than this fall back to the native list.
 const MAX_QUICK_REPLY_BUTTONS = 4;
+// One footer for every .cz card/message (batch 15 rebrand): the repeated
+// '✦ Zero MD' body lines are gone — the message footer carries it, and
+// plain-text messages carry this line instead.
+const FOOTER = 'ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
 const sessions = new Map();
 // Keep recent menu snapshots independently from the currently displayed flow.
 const menuFlows = new Map();
@@ -157,7 +161,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   // list below — nothing breaks.
   if (!sent && options.buttons && rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS && !sections.length) {
     try {
-      const btn = new Button(c.sock).setBody(text).setFooter('✦ Zero MD');
+      const btn = new Button(c.sock).setBody(text).setFooter(FOOTER);
       // Dnuz Button.setImage() stores the URL verbatim (no internal
       // upload), so the poster Buffer is pre-uploaded first; a failed
       // upload must not kill the buttons — they send without an image.
@@ -184,15 +188,16 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
   // caption body, selector as nativeFlow. Installed Elaina 1.4.7
   // (src/Utils/messages.js, generateWAMessageContent): the nativeFlow branch
   // builds the header from the prepared image ONLY when the payload has
-  // `caption` and NO `text` — a `text` field would drop the header. The
-  // movie-quality stage (sendInfoCard) already uses this exact shape.
+  // `caption` and NO `text` — a `text` field would drop the header. (The
+  // movie-quality stage used this shape too before batch 15; sendInfoCard
+  // now uses ButtonV2 quick-replies with a classic-list fallback instead.)
   if (nativeFlow.length && posterBuffer) {
     try {
       sent = await c.sock.sendMessage(c.jid, {
         image: posterBuffer,
         mimetype: posterMime,
         caption: text,
-        footer: '✦ Zero MD',
+        footer: FOOTER,
         nativeFlow
       }, { quoted: c.m });
     } catch (combinedError) {
@@ -219,7 +224,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
     try {
       sent = await c.sock.sendMessage(c.jid, {
         text: options.image ? '👇 Select a title from the menu below.' : text,
-        footer: '✦ Zero MD',
+        footer: FOOTER,
         nativeFlow,
         ...(cards.length ? { cards: cards.slice(0, 10) } : {})
       }, { quoted: c.m });
@@ -234,7 +239,7 @@ async function promptWithButtons(c, text, labels = [], cards = [], options = {})
     );
     sent = await c.sock.sendMessage(c.jid, {
       text: [text, '', ...optionsText, '', 'Reply with the number to select.'].join('\n'),
-      footer: '✦ Zero MD'
+      footer: FOOTER
     }, { quoted: c.m });
   }
   const current = getSession(c);
@@ -281,7 +286,7 @@ function sizeLabel(option) {
   return match ? match[0] : '';
 }
 function formatSearch(query, movies, tvs) {
-  return ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes', '*✦ Zero MD*'].join('\n');
+  return ['*╭━━〔 🎬 CINESUBZ SEARCH 〕━━╮*', '', '🔎 *Search:* ' + bold(query), '📦 *Results:* ' + bold(movies.length + tvs.length), '', 'Choose a title from the native list below.', '⏳ Expires in 30 minutes'].join('\n');
 }
 function pageUrlOf(value) {
   if (!value || typeof value !== 'object') return '';
@@ -323,7 +328,7 @@ function makeTvMenu(data) {
     }
     lines.push('');
   }
-  lines.push('*━━━━━━━━━━━━━━━━━━━━*', '1️⃣ Select Season All to choose quality for every episode', '🎬 Select an episode to choose its own quality', '↪️ Reply with a menu number', '⏳ Expires in 30 minutes', '*✦ Zero MD*');
+  lines.push('*━━━━━━━━━━━━━━━━━━━━*', '1️⃣ Select Season All to choose quality for every episode', '🎬 Select an episode to choose its own quality', '↪️ Reply with a menu number', '⏳ Expires in 30 minutes');
   return { seasons, choices, text: lines.join('\n') };
 }
 async function search(c, query, filter = 'all') {
@@ -353,7 +358,7 @@ async function search(c, query, filter = 'all') {
   }
   if (cards.length >= 2) {
     const sent = await sendCarousel(c.sock, c.jid,
-      { body: formatSearch(data.query || query, visibleMovies, visibleTvs), footer: '✦ Zero MD', cards }, c.m);
+      { body: formatSearch(data.query || query, visibleMovies, visibleTvs), footer: FOOTER, cards }, c.m);
     if (sent) {
       const current = getSession(c);
       if (current) {
@@ -455,7 +460,7 @@ function cleanOverview(text) {
   if (!/[A-Za-z0-9]/.test(out)) return '';
   return out;
 }
-function detailText(data, item, kind, withFooter = true) {
+function detailText(data, item, kind) {
   const sources = [data, data?.details, data?.movie, data?.tvshow, data?.series, item];
   const title = clean(firstValue(sources, ['title', 'name', 'original_title']) || item?.title || (kind === 'tv' ? 'TV Series' : 'Movie'), 160);
   const year = firstValue(sources, ['year', 'release_year', 'releaseDate', 'release_date', 'first_air_date']);
@@ -479,7 +484,6 @@ function detailText(data, item, kind, withFooter = true) {
   const network = firstValue(sources, ['network', 'channel']);
   if (language) lines.push('🌐 *Language:* ' + clean(language, 60));
   if (network && kind === 'tv') lines.push('📡 *Network:* ' + clean(network, 60));
-  if (withFooter) lines.push('', '*✦ Zero MD*');
   return lines.join('\n');
 }
 async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) {
@@ -487,16 +491,46 @@ async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) 
   const caption = detailText(data, item, kind) + (extra ? '\n\n' + extra : '');
   const imageUrl = imageFrom(sources) || await pagePoster(item?.url), flowId = getSession(c)?.flowId;
   const rows = buttonLabels.slice(0, 10).map((label, i) => { const parts = String(label).split(' — '); return { id: `cz:${flowId}:${i + 1}`, title: clean(parts[0], 24), description: clean(parts.slice(1).join(' — ') || label, 72) }; });
-  const nativeFlow = rows.length ? [{ text: 'Select Quality', sections: [{ title: 'Download Options', rows }] }] : [];
+  // Download the poster once (same pattern as promptWithButtons): Dnuz
+  // Button.setImage() stores the URL verbatim (no internal upload), so a
+  // raw poster URL makes WhatsApp's server drop the stanza silently while
+  // btn.send() still resolves — the Dec 21 stall. Pre-upload it, and send
+  // without an image when the poster cannot be fetched or uploaded.
+  let posterBuffer = null, posterMime = 'image/jpeg';
+  if (imageUrl) {
+    try {
+      const imageURL = new URL(imageUrl);
+      if (imageURL.protocol !== 'https:') throw new Error('Poster URL must use HTTPS');
+      const response = await fetch(imageURL, {
+        headers: { Accept: 'image/*', 'User-Agent': 'Mozilla/5.0 (compatible; CineSubzBot/1.0)' },
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok) throw new Error('Poster HTTP ' + response.status);
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().startsWith('image/')) throw new Error('Poster response was not an image');
+      posterBuffer = Buffer.from(await response.arrayBuffer());
+      posterMime = contentType.split(';')[0] || 'image/jpeg';
+      if (!posterBuffer.length || posterBuffer.length > 8 * 1024 * 1024) throw new Error('Poster is empty or exceeds 8 MB');
+    } catch (error) {
+      console.warn('[CINESUBZ POSTER] Poster unavailable; quality card will send without it:', clean(error.message, 140));
+      posterBuffer = null;
+    }
+  }
   // Quality as quick-reply buttons (same as the episode/season pickers):
   // when the option count fits, the poster + caption + quality buttons go
   // in ONE MB.Button message. A tap routes through plainReply to choose().
-  // More options, or a failed button send, fall back to the native list.
+  // More options, or a failed button send, fall through to the classic
+  // list below — nothing breaks.
   let sent;
   if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
     try {
-      const btn = new Button(c.sock).setBody(caption).setFooter('✦ Zero MD');
-      if (imageUrl) btn.setImage(imageUrl);
+      const btn = new Button(c.sock).setBody(caption).setFooter(FOOTER);
+      if (posterBuffer) {
+        try {
+          const img = await prepareButtonImage(c.sock, posterBuffer);
+          btn.setImage(img.url, img);
+        } catch { /* bad poster — buttons still send without an image */ }
+      }
       for (const row of rows) {
         const base = String(row.title || '').replace(/^\d+\.\s*/, '');
         const desc = String(row.description || '');
@@ -505,12 +539,47 @@ async function sendInfoCard(c, data, item, kind, extra = '', buttonLabels = []) 
       }
       sent = await btn.send(c.jid, { quoted: c.m });
     } catch (buttonError) {
-      console.warn('[CINESUBZ BUTTONS] Movie quality buttons failed; falling back to native list:', clean(buttonError.message, 140));
+      console.warn('[CINESUBZ BUTTONS] Movie quality buttons failed; falling back to classic list:', clean(buttonError.message, 140));
       sent = null;
     }
   }
-  const payload = { ...(imageUrl ? { image: { url: imageUrl }, caption } : { text: caption + '\n\n🖼️ *Poster image is not available from the source.*' }), footer: '✦ Zero MD', ...(nativeFlow.length ? { nativeFlow } : {}) };
-  if (!sent) { try { sent = await c.sock.sendMessage(c.jid, payload, { quoted: c.m }); } catch (error) { console.error('[CINESUBZ POSTER]', error?.message || error); sent = await c.sock.sendMessage(c.jid, { text: caption, footer: '✦ Zero MD', ...(nativeFlow.length ? { nativeFlow } : {}) }, { quoted: c.m }); } }
+  // Classic list (more options, or the buttons failed): a lone .select()
+  // is downgraded to a listMessage by Button.build() — the oldest native
+  // list format, the one that renders on iOS and any device (a nativeFlow
+  // single_select drops silently on some devices). Rows carry both `id`
+  // and `rowId`: the classic list echoes `rowId` back on tap, and
+  // plainReply reads it. The poster goes first as its own image message
+  // (a list has no header image).
+  if (!sent && rows.length) {
+    try {
+      if (posterBuffer) {
+        try { await c.sock.sendMessage(c.jid, { image: posterBuffer, mimetype: posterMime }, { quoted: c.m }); } catch {}
+      }
+      const listSections = [{ title: 'Download Options', rows: rows.map(r => ({ title: r.title, description: r.description, id: r.id, rowId: r.id })) }];
+      const listBtn = new Button(c.sock).setTitle('CineSubz').setBody(caption).setFooter(FOOTER).select('Select Quality', listSections);
+      sent = await listBtn.send(c.jid, { quoted: c.m });
+    } catch (listError) {
+      console.warn('[CINESUBZ LIST] Classic list failed; falling back to numbered text:', clean(listError.message, 140));
+      sent = null;
+    }
+  }
+  // Numbered-text fallback (most compatible): caption + numbered options.
+  // With a poster but no options, the poster goes with the caption (the
+  // old payload's behaviour for the no-qualities card).
+  if (!sent) {
+    const optionText = rows.map((r, i) => '*' + (i + 1) + '.* ' + r.title + (r.description ? ' — ' + r.description : '')).join('\n');
+    let text = caption;
+    if (optionText) text += '\n\n' + optionText + '\n\nReply with the number to select.';
+    else if (!posterBuffer) text += '\n\n🖼️ *Poster image is not available from the source.*';
+    try {
+      sent = posterBuffer
+        ? await c.sock.sendMessage(c.jid, { image: posterBuffer, mimetype: posterMime, caption: text }, { quoted: c.m })
+        : await c.sock.sendMessage(c.jid, { text, footer: FOOTER }, { quoted: c.m });
+    } catch (fallbackError) {
+      console.warn('[CINESUBZ INFO] Poster caption failed; sending text only:', clean(fallbackError.message, 140));
+      sent = await c.sock.sendMessage(c.jid, { text, footer: FOOTER }, { quoted: c.m });
+    }
+  }
   const current = getSession(c);
   if (current && sent?.key?.id) {
     current.promptId = sent.key.id;
@@ -542,7 +611,7 @@ async function openTv(c, item) {
   // uses) and carried in the session, so the season page can send them
   // together with the selector in ONE message instead of two.
   const posterUrl = imageFrom([merged, info, item]) || await pagePoster(item?.url);
-  const detailsText = detailText(merged, item, 'tv', false);
+  const detailsText = detailText(merged, item, 'tv');
   setSession(c, { mode: 'tv_seasons', seasons: menu.seasons, title: merged.title, page: 0, posterUrl, detailsText });
   if (menu.seasons.length === 1) {
     // Single season: go straight to the episode page — it now carries
@@ -628,7 +697,7 @@ async function openEpisode(c, episode, title) {
   const result = await getEpisodeOptions(episode);
   if (!result.options.length) return say(c, '*❌ No download qualities found for this episode.*');
   setSession(c, { mode: 'episode_quality', title: title || result.data.title || episode.title || 'Episode', episode, options: result.options });
-  const lines = ['*╭━━〔 🎞️ SELECT EPISODE QUALITY 〕━━╮*', '', bold(result.data.title || episode.title || 'Episode'), '', 'Choose a resolution from the list below.', '*✦ Zero MD*'];
+  const lines = ['*╭━━〔 🎞️ SELECT EPISODE QUALITY 〕━━╮*', '', bold(result.data.title || episode.title || 'Episode'), '', 'Choose a resolution from the list below.'];
   return promptWithButtons(c, lines.join('\n'), result.options.slice(0, 10).map(option => `🎥 ${qualityLabel(option)} — ${sizeLabel(option) || 'File size unavailable'}`), [], { buttonText: 'Select Quality', sectionTitle: 'Download Options', buttons: true });
 }
 async function resolveDirect(option, type = 'episode') {
@@ -668,7 +737,7 @@ async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSub
     '🎥 *Quality:* ' + clean(media.quality, 100) + '\n' +
     (media.size ? '💾 *Size:* ' + clean(media.size, 40) + '\n' : '') +
     (total > 1 ? '📦 *Episode:* ' + (index + 1) + '/' + total + '\n' : '') +
-    '✦ *Zero MD*';
+    FOOTER;
   // Try WhatsApp document delivery first. Large remote files can fail during
   // Baileys upload; preserve a usable download link instead of leaving the
   // user with only the "Preparing" status message.
@@ -689,13 +758,13 @@ async function downloadOne(c, session, option) {
     '📤 Uploading the MP4 file to WhatsApp…',
     'Please wait while the upload is being completed.',
     '',
-    '✦ *Zero MD*'
+    FOOTER
   ];
   await say(c, statusLines.join('\n'));
   const media = await resolveDirect(option, session.mode === 'movie_quality' ? 'movie' : 'episode');
   if (session.mode === 'movie_quality') {
     const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
-    const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n✦ *Zero MD*';
+    const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n' + FOOTER;
     await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([session.detailData, session.detailData?.details, session.detailData?.movie, session.detailItem]));
   } else {
     await sendMedia(c, media, session.episode, 0, 1, session.title, imageFrom([session.detailData, session.detailItem, session.episode]));
@@ -742,7 +811,7 @@ async function prepareSeason(c, session, seasonIndex) {
   setSession(c, { mode: 'bulk_quality', title: session.title, season, episodeData: ready, failedEpisodes: episodeData.length - ready.length, qualities });
   const lines = ['*╭━━〔 📦 SEASON QUALITY MENU 〕━━╮*', '', bold(session.title), '📺 *Season:* ' + bold(season.season_no), '🎞️ *Episodes ready:* ' + bold(ready.length + '/' + season.episodes.length), '', '*Choose quality for all episodes:*'];
   lines.push(numbered(qualities, q => '🎥 ' + bold(q.label)));
-  lines.push('', '↪️ Tap a quality button or reply directly to THIS menu', '⚠️ Files will be sent one by one', '✦ *Zero MD*');
+  lines.push('', '↪️ Tap a quality button or reply directly to THIS menu', '⚠️ Files will be sent one by one');
   return promptWithButtons(c, lines.join('\n'), qualities.map(q => `🎥 ${q.label}`), [], { buttons: true });
 }
 function selectEpisodeOption(item, quality) {
@@ -785,7 +854,7 @@ async function deliverSeason(c, session, quality) {
   await react(c, failed.length ? '⚠️' : '✅');
   const summary = ['*╭━━〔 📦 SEASON DELIVERY REPORT 〕━━╮*', '📺 *Season:* ' + bold(session.season.season_no), '🎥 *Quality:* ' + bold(quality.label), '✅ *Sent:* ' + bold(sent + '/' + total)];
   if (failed.length) summary.push('❌ *Failed:* ' + bold(failed.length), ...failed.slice(0, 15).map(x => '• ' + x));
-  summary.push('*✦ Zero MD*');
+  summary.push(FOOTER);
   await say(c, summary.join('\n'));
 }
 async function choose(c, number) {
@@ -938,7 +1007,7 @@ export default {
       await react(c, '🔎');
       if (!KEY) throw new Error('The MOCHI_API_KEY secret is not configured in the hosting environment.');
       if (!raw || first === 'help') {
-        return say(c, '*🎬 CINESUBZ COMMANDS*\n\n*.cz Movie Name* — Search movies and TV series\n*.cz tv Series Name* — Search TV series\n*.cz movie Movie Name* — Search movies only\n\n📺 Select a season or episode by number\n🎥 Select quality by number\n📥 MP4 files are sent directly to WhatsApp\n\n*✦ Zero MD*');
+        return say(c, '*🎬 CINESUBZ COMMANDS*\n\n*.cz Movie Name* — Search movies and TV series\n*.cz tv Series Name* — Search TV series\n*.cz movie Movie Name* — Search movies only\n\n📺 Select a season or episode by number\n🎥 Select quality by number\n📥 MP4 files are sent directly to WhatsApp\n\n' + FOOTER);
       }
       if (first === 'movie' || first === 'movies') return search(c, parts.slice(1).join(' '), 'movies');
       if (['tv', 'show', 'tvshow'].includes(first)) return search(c, parts.slice(1).join(' '), 'tvshows');
