@@ -102,3 +102,10 @@ test('native call helpers fail closed when native methods are unavailable', asyn
     assert.throws(() => placeNativeControllerCall({}, '94770000000', '/tmp/video.mp4', 'video', '480p'), /controller.place unavailable/);
     assert.throws(() => acceptIncomingWithMedia({}, 'incoming-id', '/tmp/video.mp4', 'video', '480p'), /voip.accept unavailable/);
 });
+
+test('outgoing audio calls use the native controller audio descriptor', async () => {
+    const calls = [];
+    const controller = { async place(...args) { calls.push(args); return { callId: 'native-audio-call' }; } };
+    await placeNativeControllerCall(controller, '94770000000', '/tmp/audio.ogg', 'audio', '480p', { loop: false });
+    assert.deepEqual(calls, [['94770000000', { audio: '/tmp/audio.ogg' }, '480p', { loop: false }]]);
+});
