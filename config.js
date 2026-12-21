@@ -69,5 +69,5 @@ export default {
     // VoIP phase) + MongoDB `zeromd_voip_settings`. The concurrent-call
     // cap is CALL_LIMIT env (default 1, hard cap 50) in index.js.
 
-    autoCallDefault: true,
+    autoCallDefault: false,
 };

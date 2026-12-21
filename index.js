@@ -34,7 +34,7 @@ import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
 import { applySavedAutoStatusState, stopAutoStatus } from './lib/auto-status.js';
 import { resetStatusSenderKeyOnce } from './lib/status-resolve.js';
 import { shouldSendConnectNotice } from './lib/bconnect.js';
-import { sendStickerReaction, preloadReactionStickers } from './lib/reaction-stickers.js';
+import { sendCompleteReaction, preloadReactionStickers } from './lib/reaction-stickers.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -1626,7 +1626,7 @@ async function executeCommand(sock, m) {
                     // Reactions are cosmetic: never hold up the next command
                     // while downloading/resizing/uploading an animated sticker.
                     // Plugins that opt out (e.g. .vv) never get one.
-                    if (!activePlugin.noStickerReaction) void sendStickerReaction(sock, jid, m.key, activePlugin.name);
+                    if (!activePlugin.noStickerReaction) void sendCompleteReaction(sock, jid, m.key);
                     return;
                 }
             } catch (error) {
@@ -1747,7 +1747,7 @@ async function executeCommand(sock, m) {
             // Expensive sticker download/Sharp work starts only after the command
             // handler has completed, so it cannot delay the user's command reply.
             // Plugins that opt out (e.g. .vv) never get a sticker reaction.
-            if (!plugin?.noStickerReaction) setTimeout(() => { void sendStickerReaction(sock, jid, m.key, name); }, 1200).unref?.();
+            if (!plugin?.noStickerReaction) setTimeout(() => { void sendCompleteReaction(sock, jid, m.key); }, 1200).unref?.();
         }
         return;
     }
