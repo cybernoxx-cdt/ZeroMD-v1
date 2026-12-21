@@ -31,6 +31,8 @@ import { getMenuVoiceAudio } from './plugins/menu.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
 import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
+import { applySavedAutoStatusState, stopAutoStatus } from './lib/auto-status.js';
+import { resetStatusSenderKeyOnce } from './lib/status-resolve.js';
 import { shouldSendConnectNotice } from './lib/bconnect.js';
 import { sendStickerReaction, preloadReactionStickers } from './lib/reaction-stickers.js';
 
@@ -842,7 +844,7 @@ async function answerIncoming(voip, sock, callInfo) {
         call.once('ended', reason => markCallEnded(callId, reason));
         console.log('✅ Incoming call accepted immediately:', callId);
 
-        const latest = getLatestCallMedia()?.file || '';
+        const latest = getLatestCallMedia(SESSION_KEY)?.file || '';
         // Batch 13: the WhatsApp-set default is the first candidate — an
         // incoming call must play the default the owner set, not just the
         // latest .tourl save or the static config URL.
@@ -1079,7 +1081,7 @@ async function setupVoip(sock) {
 
 // ================= MANUAL CALLS (.vcall / .acall) =================
 // Dnuz dial path (VoIP phase): media resolution is real (command link >
-// saved default > config link > latest .tourl, converted once) and the
+// latest .tourl > saved default > config link, converted once) and the
 // dial goes through the Dnuz VoIP adapter (dialPrepared / dialGroup).
 // No outgoing-call cooldown (removed at the user's explicit order —
 // a failed attempt must never block the next redial); capacity is
@@ -1117,19 +1119,25 @@ async function getSavedDefaultMedia() {
     }
 }
 
-// Pick the media source (command link > saved default > config link > latest .tourl) and convert it ONCE.
+// Pick the media source (command link > latest .tourl > saved default > config link) and convert it ONCE.
 // Audio always ends up as .ogg, video as .mp4 - whatever the original extension was.
 async function resolveDialMedia(kind, url) {
     let source = url; let sourceLabel = 'command URL';
     if (!source) {
-        const saved = await getSavedDefaultMedia();
-        const savedUrl = kind === 'video' ? saved.videoUrl : saved.audioUrl;
-        const configured = savedUrl || (kind === 'video' ? VIDEO_URL : AUDIO_URL);
-        if (configured) { source = configured; sourceLabel = savedUrl ? 'saved default media URL' : 'config.js media URL'; }
+        // Batch 14: the latest .tourl save wins over the saved default.
+        // A .tourl save is an explicit "use THIS media next" from the owner;
+        // the saved default is the fallback when no .tourl media exists.
+        // (Before this, .tourl was consulted only when BOTH the saved default
+        // and the config link were empty, so a saved default silently made
+        // every .tourl save a no-op — the card's promise was false.)
+        const latest = getLatestCallMedia(SESSION_KEY);
+        if (latest?.file) { source = latest.file; sourceLabel = 'latest .tourl local media'; }
         else {
-            const latest = getLatestCallMedia();
-            if (!latest?.file) throw new Error(`Set ${kind === 'video' ? 'videoUrl' : 'audioUrl'} in config.js or save .tourl media.`);
-            source = latest.file; sourceLabel = 'latest .tourl local media';
+            const saved = await getSavedDefaultMedia();
+            const savedUrl = kind === 'video' ? saved.videoUrl : saved.audioUrl;
+            const configured = savedUrl || (kind === 'video' ? VIDEO_URL : AUDIO_URL);
+            if (configured) { source = configured; sourceLabel = savedUrl ? 'saved default media URL' : 'config.js media URL'; }
+            else throw new Error(`Set ${kind === 'video' ? 'videoUrl' : 'audioUrl'} in config.js or save .tourl media.`);
         }
     }
     if (!isHttpUrl(source) && !fs.existsSync(source)) throw new Error('Media source not found. Send .tourl again.');
@@ -1253,7 +1261,7 @@ ${prefix}${cmd} 94771234567 <url1> <url2> — playlist (up to 5 links, plays in 
 ${texts.footer}`);
         return;
     }
-    const latest = getLatestCallMedia();
+    const latest = getLatestCallMedia(SESSION_KEY);
     const saved = await getSavedDefaultMedia();
     const configuredDefault = (kind === 'video' ? saved.videoUrl : saved.audioUrl)
         || (kind === 'video' ? VIDEO_URL : AUDIO_URL);
@@ -1848,6 +1856,23 @@ async function start() {
     starting = true;
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
 
+    // Batch 13 (§6): one-time status sender-key reset — delete the stale
+    // PN-identity sender key for status@broadcast so the next status send
+    // creates a fresh key under the LID identity. Once-only per session
+    // (flag in the settings collection). This runs BEFORE makeWASocket,
+    // so the socket does not exist yet — exactly the "socket stopped"
+    // reset §6 prescribes. Never breaks connect (any failure is logged
+    // and startup continues; the §6 send path still works, just with the
+    // old key until the reset lands on a later boot).
+    try {
+        const reset = await resetStatusSenderKeyOnce({ authState: state, sessionKey: SESSION_KEY, persist: () => saveSession() });
+        if (reset.deleted) console.log(`${SESSION_LABEL} [STATUS-RESET] Deleted stale status sender key; next status send creates a fresh LID-identity key.`);
+        else if (reset.alreadyDone) console.log(`${SESSION_LABEL} [STATUS-RESET] Status sender key already reset; skipping.`);
+        else if (reset.error) console.log(`${SESSION_LABEL} [STATUS-RESET] Reset skipped (${reset.error}).`);
+    } catch (e) {
+        console.log(`${SESSION_LABEL} [STATUS-RESET] Reset failed, continuing:`, e?.message || e);
+    }
+
     // Reserve this WhatsApp identity with the multi-session supervisor BEFORE
     // opening a socket. This prevents two different exports of the same account
     // from racing each other and causing WhatsApp 401 stream conflicts.
@@ -2123,6 +2148,14 @@ async function start() {
             } catch (e) {
                 console.log('AntiVV hook apply failed:', e?.message || e);
             }
+            // Auto Status Seen/React (plugins/autostatus.js, lib/auto-status.js):
+            // attach the saved per-session handler. Default OFF for both —
+            // a failure here must never break the connect flow.
+            try {
+                await applySavedAutoStatusState(sock, SESSION_KEY);
+            } catch (e) {
+                console.log('Auto-status apply failed:', e?.message || e);
+            }
             // Voice pool warm-up: prefetch the 8 picked voice notes in
             // the background so .menu / .alive send instantly from cache.
             // The logic lives INSIDE plugins/menu.js + plugins/alive.js
@@ -2203,6 +2236,9 @@ async function start() {
             const staleVoip = VOIP;
             VOIP = null;
             SCREENER = null;
+            // Detach the auto-status handler so the old socket's listener
+            // cannot leak into the next socket after reconnect.
+            stopAutoStatus(SESSION_KEY);
             voipInitPromise = null;
             voipReady = false;
             if (voipRetryTimer) { clearTimeout(voipRetryTimer); voipRetryTimer = null; }

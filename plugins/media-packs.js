@@ -89,7 +89,7 @@ export default {
       const buffer = await downloadMedia(found);
       const mime = found.node.mimetype || (found.type === 'video' ? 'video/mp4' : 'audio/ogg');
       const name = found.node.fileName || `whatsapp-${Date.now()}`;
-      const saved = saveLatestCallMedia(buffer, mime, name);
+      const saved = saveLatestCallMedia(buffer, mime, name, ctx.state?.sessionKey);
       const sizeMb = (saved.size / 1024 / 1024).toFixed(2);
       return ctx.reply(
         `✅ *Call media ready*\n\n` +

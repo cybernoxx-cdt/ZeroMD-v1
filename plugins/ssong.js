@@ -5,10 +5,11 @@
 // mp3 and post it as a video status — reply to a photo (photo + song),
 // reply to a video (same video, audio replaced with the song), or no
 // reply (song thumbnail cover + song). Success = ✅ react only.
-// The status send is the same verified mechanism as .upstatus: ONE send
-// for the whole audience, server-ack gate (waitForMessage, 25s), forced
-// addressing_mode 'pn' (the 400 fix), 90s split, and the 479 owner-only
-// retry (see .upstatus for the full method notes).
+// The status send is the same §6 mechanism as .upstatus: ONE send
+// for the whole audience, server-ack gate (waitForMessage, 25s), the
+// PN audience resolved to all-LID + addressing_mode 'lid' (batch 13),
+// 90s split, and the 479 owner-only LID retry (see .upstatus for the
+// full method notes).
 import { downloadContentFromMessage } from '@dnuzi/baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -16,6 +17,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
+import { buildOwnerOnlyLidAudience, preflightStatusDevices, resolveStatusAudience } from '../lib/status-resolve.js';
 // WhatsApp status video: re-encode to WhatsApp-safe H.264/AAC (max
 // 1080x1920, CRF 18) with a real thumbnail + dimensions. Raw document
 // videos (HEVC/TikTok exports) render black on the sender's own status.
@@ -473,6 +475,30 @@ async function waitForServerAck(sock, messageId) {
   }
   return ack;
 }
+// Send one status part to the resolved audience. Module-level (and
+// exported for tests) so the §6 send options are verifiable without
+// driving the whole plugin — same shape as .upstatus's sendStatusPart.
+export async function sendStatusPart(sock, payload, audience, addressingMode) {
+  try {
+    const sent = await sock.sendStatus(
+      { ...payload, contextInfo: { featureEligibilities: { canBeReshared: true } } },
+      { statusJidList: audience, additionalAttributes: { addressing_mode: addressingMode } });
+    const id = sent?.key?.id;
+    if (!id) throw new Error('WhatsApp returned no message key for the status upload.');
+    await waitForServerAck(sock, id);
+    console.log('[UPSTATUS] Status part posted, server acked id:', id);
+    return sent;
+  } catch (error) {
+    if (/EMFILE|ENFILE|too many open files/i.test(error?.message || '') && audience.length > 10) {
+      const half = Math.ceil(audience.length / 2);
+      console.warn('[UPSTATUS] EMFILE with audience', audience.length, '- retrying in halves');
+      await sendStatusPart(sock, payload, audience.slice(0, half), addressingMode);
+      await new Promise(r => setTimeout(r, 1500));
+      return sendStatusPart(sock, payload, audience.slice(half), addressingMode);
+    }
+    throw error;
+  }
+}
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
@@ -499,6 +525,13 @@ export default {
       if (!viewers.length) {
         throw new Error('No Status audience found yet (no synced contacts or groups). Add the bot to a group or chat with contacts first, then try again.');
       }
+      // Batch 13 (§6): resolve the PN audience to all-LID (unmapped PNs
+      // throw — never a mixed list), then USync pre-flight: zero devices
+      // aborts instead of sending a doomed stanza. This runs BEFORE the
+      // song search/download so a doomed send fails fast.
+      const { lidList, meLid, addressingMode } = await resolveStatusAudience(sock, viewers);
+      const preflightDevices = await preflightStatusDevices(sock, lidList);
+      console.log(`[UPSTATUS] §6 audience: ${lidList.length} LID viewers, addressing_mode '${addressingMode}', USync devices: ${preflightDevices ? preflightDevices.length : 'unknown (pre-flight errored, ack will decide)'}`);
       let kind = media?.type || null; // 'image' | 'video' | null
       let mime = media ? String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4')) : 'video/mp4';
       let title = '';
@@ -531,54 +564,15 @@ export default {
       // status per 120-person chunk, i.e. duplicate statuses). Only an
       // EMFILE/ENFILE error splits the audience in halves, and every
       // send is gated on the server ack — no ack, no success.
-      // 479 (SMAX_INVALID) RETRY: the server rejects the whole stanza
-      // when ONE recipient device is stale (a removed linked device
-      // still cached — upstream 7.2.1 fixed this by not failing the
-      // whole send on a refused pre-key; whether Dnuz 0.2.3 carries
-      // that handling is unverified, so the retry below is kept
-      // regardless). On a 479, retry the SAME part with the owner-only
-      // audience (own JID + owners): if that acks, the status IS posted
-      // (visible to the owner + in My Status) and the full audience was
-      // the problem. If it also 479s, the stanza itself is invalid and
-      // the error stands — 479 has NO verified Baileys fix on LID
-      // accounts; live test only.
-      const minimalViewers = (() => {
-        const own = normalizePn(sock.user?.id || sock.user?.phoneNumber);
-        const set = new Set(own ? [own] : []);
-        for (const owner of owners || []) {
-          const pn = normalizePn(owner);
-          if (pn) set.add(pn);
-        }
-        return [...set];
-      })();
-      const sendStatusPart = async (payload, audience) => {
-        try {
-          // Dnuz sock.sendStatus(content, { statusJidList, ...options })
-          // — the audience goes in options.statusJidList; sendStatus
-          // forwards the options (incl. additionalAttributes) into
-          // sendMessage('status@broadcast', ...) with broadcast:true.
-          // addressing_mode 'pn' is REQUIRED (see header): without it the
-          // relay defaults the sender-key identity to meLid while the
-          // audience is PN, and WhatsApp nacks the stanza with 400.
-          const sent = await sock.sendStatus(
-            { ...payload, contextInfo: { featureEligibilities: { canBeReshared: true } } },
-            { statusJidList: audience, additionalAttributes: { addressing_mode: 'pn' } });
-          const id = sent?.key?.id;
-          if (!id) throw new Error('WhatsApp returned no message key for the status upload.');
-          await waitForServerAck(sock, id);
-          console.log('[UPSTATUS] Status part posted, server acked id:', id);
-          return sent;
-        } catch (error) {
-          if (/EMFILE|ENFILE|too many open files/i.test(error?.message || '') && audience.length > 10) {
-            const half = Math.ceil(audience.length / 2);
-            console.warn('[UPSTATUS] EMFILE with audience', audience.length, '- retrying in halves');
-            await sendStatusPart(payload, audience.slice(0, half));
-            await new Promise(r => setTimeout(r, 1500));
-            return sendStatusPart(payload, audience.slice(half));
-          }
-          throw error;
-        }
-      };
+      // 479 (SMAX_INVALID) RETRY (§6): on a 479, retry the SAME part
+      // with the all-LID owner-only audience (own LID + owner LIDs): if
+      // that acks, the status IS posted (visible to the owner + in My
+      // Status) and the full audience was the problem. If it also 479s,
+      // the Baileys-side method is exhausted — no fake success.
+      const minimalViewers = await buildOwnerOnlyLidAudience(sock, owners, meLid).catch((e) => {
+        console.log('[UPSTATUS] Owner-only LID audience unresolvable, retry disabled:', e?.message || e);
+        return null;
+      });
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
         const partPayload = kind === 'image'
@@ -587,16 +581,17 @@ export default {
               jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,
               ...(parts.length > 1 ? { caption: (title ? title + ' ' : '') + '(' + (i + 1) + '/' + parts.length + ')' } : caption) };
         try {
-          await sendStatusPart(partPayload, viewers);
+          await sendStatusPart(sock, partPayload, lidList, addressingMode);
         } catch (error) {
-          if (error?.ackError === '479' && viewers.length > minimalViewers.length) {
+          if (error?.ackError === '479' && minimalViewers && lidList.length > minimalViewers.length) {
             console.log('[UPSTATUS] Full audience rejected (479), retrying owner-only:', minimalViewers.length, 'viewers');
             try {
-              await sendStatusPart(partPayload, minimalViewers);
+              await preflightStatusDevices(sock, minimalViewers);
+              await sendStatusPart(sock, partPayload, minimalViewers, addressingMode);
               console.log('[UPSTATUS] Owner-only retry acked — status posted to owner + self only; the full audience contains a stale device.');
             } catch (retryError) {
-              if (retryError?.ackError === '479') {
-                throw new Error('WhatsApp rejected the status upload (server error 479 — stanza validation; the owner-only retry also failed, so the stanza itself is invalid on this library version).');
+              if (retryError?.ackError === '479' || /zero devices/i.test(retryError?.message || '')) {
+                throw new Error('WhatsApp rejected the status upload (server error 479 — stanza validation; the §6 all-LID method + owner-only retry also failed, so no Baileys-side fix is left — post from the phone app).');
               }
               throw retryError;
             }
@@ -617,4 +612,5 @@ export default {
 };
 
 // Named exports for testing only — the loader reads .default.
+// (sendStatusPart is exported by its own declaration above.)
 export { prepareVideo, searchFirstSong, downloadSongMp3, makePhotoSongVideo, mergeVideoAudio, makeColorSongVideo, parseSearchResults, isAudioBuffer, isImageBuffer };
