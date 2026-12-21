@@ -824,9 +824,8 @@ function markCallEnded(callId, reason = '') {
     if (endedCalls.size > 500) endedCalls.delete(endedCalls.values().next().value);
 }
 
-// Answer incoming one-to-one calls and play the configured/.tourl media
-// through the VoIP adapter (acceptIncoming returns a PendingCall shim;
-// playIncoming swaps real media in — see lib/dnuz-voip.js).
+// Prepare media first and attach it to the initial native accept, matching
+// the reference wa-voip-bot instead of silence-accept + mid-call upgrade.
 async function answerIncoming(voip, sock, callInfo) {
     const callId = callInfo.id;
     const from = callInfo.from || callInfo.chatId;
@@ -836,18 +835,8 @@ async function answerIncoming(voip, sock, callInfo) {
     let call = null;
     try {
         if (endedCalls.has(callId)) return;
-        // Answer immediately on silence/black; real media is swapped in
-        // below once prepared, so a slow conversion never leaves the
-        // caller ringing.
-        call = voip.acceptIncoming({ id: callId, from, isVideo });
-        handled.add(callId);
-        call.once('ended', reason => markCallEnded(callId, reason));
-        console.log('✅ Incoming call accepted immediately:', callId);
 
         const latest = getLatestCallMedia(SESSION_KEY)?.file || '';
-        // Batch 13: the WhatsApp-set default is the first candidate — an
-        // incoming call must play the default the owner set, not just the
-        // latest .tourl save or the static config URL.
         const saved = await getSavedDefaultMedia();
         const savedUrl = isVideo ? saved.videoUrl : saved.audioUrl;
         const configured = isVideo ? VIDEO_URL : AUDIO_URL;
@@ -870,24 +859,29 @@ async function answerIncoming(voip, sock, callInfo) {
             const hint = candidates.length
                 ? 'Saved .tourl media and configured URL were both unavailable or invalid.'
                 : 'Reply to audio/video and send .tourl, or configure DEFAULT_AUDIO_URL / DEFAULT_VIDEO_URL.';
-            const reason = `Incoming ${mediaType} call answered, but playback media is unavailable. ${hint} ${errors.join(' | ')}`;
+            const reason = `Incoming ${mediaType} call was not answered because playback media is unavailable. ${hint} ${errors.join(' | ')}`;
             console.log('⚠️', reason);
             try { await sock.sendMessage(from, { text: `${texts.fail}\n${reason}\n\n${texts.footer}` }); } catch {}
-            await voip.hangup(callId).catch(() => {});
+            try { await voip.reject(callId, from); } catch {}
             return;
         }
 
-        if (endedCalls.has(callId) || call._ended) return;
         if (isVideo && prepared.kind !== 'video') {
-            console.log('⚠️ Video playback media is not video; refusing silent audio-only downgrade.');
+            console.log('⚠️ Incoming video offer has no valid video media; rejecting instead of accepting as audio.');
             try { await sock.sendMessage(from, { text: `${texts.fail}\n\n${texts.footer}` }); } catch {}
-            await voip.hangup(callId).catch(() => {});
+            try { await voip.reject(callId, from); } catch {}
             return;
         }
 
-        voip.playIncoming(call, prepared.file, isVideo);
-        console.log('▶️ Playing incoming call media:', callId, prepared.kind);
-        // Playlist end closes the call; this race is only a watchdog.
+        if (endedCalls.has(callId)) return;
+        call = await voip.acceptIncomingAsync({ id: callId, from, isVideo, media: prepared.file });
+        if (!call || call._ended) return;
+
+        handled.add(callId);
+        call.once('ended', reason => markCallEnded(callId, reason));
+        console.log(`✅ Incoming ${isVideo ? 'video' : 'audio'} call accepted with initial media: ${callId}`);
+        console.log('▶️ Native VoIP media started:', callId, prepared.kind);
+
         const watchdogMs = Math.max(30, Number(prepared.duration) || 0) * 1000 + 20000;
         await Promise.race([call.waitForEnd(), sleep(watchdogMs)]);
         if (!call._ended) await voip.hangup(callId).catch(() => {});

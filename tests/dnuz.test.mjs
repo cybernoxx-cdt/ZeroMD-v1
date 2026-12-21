@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as B from '@dnuzi/baileys';
-import { buildCallOptions } from '../lib/dnuz-voip.js';
+import { buildCallOptions, placeNativeControllerCall, acceptIncomingWithMedia } from '../lib/dnuz-voip.js';
 import { buildChatThemeMessage, presetSetting, colorSetting } from '../lib/chat-theme.js';
 
 test('dnuz exports used by the bot exist', () => {
@@ -79,4 +79,26 @@ test('button menu builder accepts 10 quick replies', () => {
     const card = menu.toCard();
     assert.equal(card.nativeFlowMessage.buttons.length, 10);
     assert.ok(card.nativeFlowMessage.buttons.every(button => button.name === 'quick_reply'));
+});
+
+
+test('outgoing calls use the native VoipController.place entry point', async () => {
+    const calls = [];
+    const controller = { async place(...args) { calls.push(args); return { callId: 'native-place-call' }; } };
+    const call = await placeNativeControllerCall(controller, '94770000000', '/tmp/video.mp4', 'video', '480p', { loop: true });
+    assert.equal(call.callId, 'native-place-call');
+    assert.deepEqual(calls, [['94770000000', '/tmp/video.mp4', '480p', { loop: true }]]);
+});
+
+test('incoming video is accepted with its media on the initial accept', async () => {
+    const calls = [];
+    const voip = { async accept(...args) { calls.push(args); return { callId: 'native-accept-call' }; } };
+    const call = await acceptIncomingWithMedia(voip, 'incoming-id', '/tmp/video.mp4', 'video', '480p', { loop: false });
+    assert.equal(call.callId, 'native-accept-call');
+    assert.deepEqual(calls, [['incoming-id', '/tmp/video.mp4', '480p', { loop: false }]]);
+});
+
+test('native call helpers fail closed when native methods are unavailable', async () => {
+    await assert.rejects(placeNativeControllerCall({}, '94770000000', '/tmp/video.mp4', 'video', '480p'), /controller.place unavailable/);
+    await assert.rejects(acceptIncomingWithMedia({}, 'incoming-id', '/tmp/video.mp4', 'video', '480p'), /voip.accept unavailable/);
 });
