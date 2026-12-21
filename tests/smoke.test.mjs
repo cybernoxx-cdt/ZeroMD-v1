@@ -29,18 +29,26 @@ import { getReconnectDelay } from '../lib/reconnect-policy.js';
 import { randomMenuImage, sendMenuMedia } from '../lib/menu-media.js';
 
 test('reconnect backoff grows and is capped', () => {
-    assert.equal(getReconnectDelay(1), 5000);
-    assert.equal(getReconnectDelay(2), 10000);
-    assert.equal(getReconnectDelay(3), 20000);
-    assert.equal(getReconnectDelay(4), 40000);
-    assert.equal(getReconnectDelay(5), 60000);
-    assert.equal(getReconnectDelay(20), 60000);
+    // Batch 10 added ±25% jitter: exact values became ranges. The raw
+    // exponential ladder is unchanged (5s, 10s, 20s, 40s, 60s cap).
+    const inRange = (v, lo, hi) => assert.ok(v >= lo && v <= hi, `expected ${v} in [${lo}, ${hi}]`);
+    inRange(getReconnectDelay(1), 3750, 6250);
+    inRange(getReconnectDelay(2), 7500, 12500);
+    inRange(getReconnectDelay(3), 15000, 25000);
+    inRange(getReconnectDelay(4), 30000, 50000);
+    inRange(getReconnectDelay(5), 45000, 60000);
+    inRange(getReconnectDelay(20), 45000, 60000);
+    // Jitter must actually vary: 50 calls at the same attempt are not all equal.
+    const samples = new Set(Array.from({ length: 50 }, () => getReconnectDelay(2)));
+    assert.ok(samples.size > 1, 'jitter must vary between calls');
 });
 
 test('reconnect backoff handles invalid attempt values safely', () => {
-    assert.equal(getReconnectDelay(0), 5000);
-    assert.equal(getReconnectDelay(-5), 5000);
-    assert.equal(getReconnectDelay(Number.NaN), 5000);
+    // Invalid attempts behave as attempt 1 (base 5000 ±25%).
+    for (const bad of [0, -5, Number.NaN]) {
+        const v = getReconnectDelay(bad);
+        assert.ok(v >= 3750 && v <= 6250, `expected ${v} in [3750, 6250] for attempt ${bad}`);
+    }
 });
 
 

@@ -1374,27 +1374,36 @@ const PLUGIN_MAP = new Map(); // name / alias -> plugin
 async function loadPlugins() {
     if (!fs.existsSync(PLUGINS_DIR)) return;
     const files = fs.readdirSync(PLUGINS_DIR).filter(f => f.endsWith('.js') && !f.startsWith('_'));
-    for (const f of files) {
+    // Batch 10: import all plugin files in parallel, then register the
+    // results in readdir order — same duplicate-command override warnings
+    // and the same PLUGIN_LIST / REPLY_PLUGIN_LIST order as the old
+    // sequential loop, without waiting on 85 serial imports at boot.
+    const loaded = await Promise.all(files.map(async (f) => {
         try {
             const mod = await import(pathToFileURL(path.join(PLUGINS_DIR, f)).href);
-            // A plugin file may export one command or an array of commands.
-            const entries = Array.isArray(mod.default) ? mod.default : [mod.default];
-            for (const p of entries) {
-                if (!p?.name || typeof p.run !== 'function') {
-                    console.log(`⚠️ plugin skipped (needs name + run): ${f}`);
-                    continue;
-                }
-                p.name = String(p.name).toLowerCase();
-                const names = [p.name, ...(p.aliases || []).map(a => String(a).toLowerCase())];
-                for (const n of names) {
-                    if (PLUGIN_MAP.has(n)) console.log(`⚠️ plugin command "${n}" overridden by ${f}`);
-                    PLUGIN_MAP.set(n, p);
-                }
-                PLUGIN_LIST.push(p);
-                if (typeof p.onMessage === 'function') REPLY_PLUGIN_LIST.push(p);
-            }
+            return { f, mod };
         } catch (e) {
             console.log(`❌ plugin load error (${f}):`, e.message);
+            return { f, mod: null };
+        }
+    }));
+    for (const { f, mod } of loaded) {
+        if (!mod) continue;
+        // A plugin file may export one command or an array of commands.
+        const entries = Array.isArray(mod.default) ? mod.default : [mod.default];
+        for (const p of entries) {
+            if (!p?.name || typeof p.run !== 'function') {
+                console.log(`⚠️ plugin skipped (needs name + run): ${f}`);
+                continue;
+            }
+            p.name = String(p.name).toLowerCase();
+            const names = [p.name, ...(p.aliases || []).map(a => String(a).toLowerCase())];
+            for (const n of names) {
+                if (PLUGIN_MAP.has(n)) console.log(`⚠️ plugin command "${n}" overridden by ${f}`);
+                PLUGIN_MAP.set(n, p);
+            }
+            PLUGIN_LIST.push(p);
+            if (typeof p.onMessage === 'function') REPLY_PLUGIN_LIST.push(p);
         }
     }
     console.log(`🔌 Plugins loaded: ${PLUGIN_LIST.length} (${PLUGIN_LIST.map(p => p.name).join(', ')})`);
@@ -1521,7 +1530,17 @@ async function executeCommand(sock, m) {
                         }
                     } catch {}
                 }
-                if (LID_PN_CACHE.size > 5000) LID_PN_CACHE.clear();
+                // FIFO-evict the oldest ~500 instead of the old blunt
+                // clear() (batch 10): a full clear dropped every cached
+                // LID→PN mapping at once, forcing a Signal-store round-trip
+                // for the next 5,000 senders.
+                if (LID_PN_CACHE.size >= 5000) {
+                    let evicted = 0;
+                    for (const oldKey of LID_PN_CACHE.keys()) {
+                        LID_PN_CACHE.delete(oldKey);
+                        if (++evicted >= 500) break;
+                    }
+                }
                 LID_PN_CACHE.set(lid, num);
             }
             if (num && !senders.includes(num)) senders.push(num);
@@ -1897,6 +1916,16 @@ async function start() {
         markOnlineOnConnect: false,
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => false,
+        // Perf (batch 10): 'high' raises the lib's caches (groupMetadata
+        // 15min/2000, contact 30min/10000, dedup 60s/8000, signal 4096/10min).
+        // The 'high' preset carries no flag keys, so the flags above stay
+        // exactly as set here. fireInitQueries: false skips the 3 per-connect
+        // IQ queries (props/blocklist/privacy) — nothing in this bot reads
+        // their results (verified Dec 21: zero consumers in the tree or the
+        // lib — executeInitQueries discards them, the lib never reads the
+        // privacy cache, and the VoIP blocklist is the bot's own MongoDB one).
+        performanceMode: 'high',
+        fireInitQueries: false,
         ...(NUMBER.startsWith('94') ? { countryCode: 'LK' } : {}),
         auth: {
             creds: state.creds,
@@ -1928,6 +1957,11 @@ async function start() {
     // Baileys does not guarantee sock.contacts exists unless an app store is bound.
     const statusContacts = new Map();
     sock.contacts = statusContacts;
+    // Cap 5,000 FIFO (batch 10): this map had no cap/TTL/eviction and grew
+    // with every contacts.upsert / messaging-history.set for the life of
+    // the process. Oldest entries go first; re-adding a live contact
+    // refreshes it.
+    const STATUS_CONTACTS_MAX = 5000;
     const addStatusContacts = (items = []) => {
         for (const contact of items || []) {
             const raw = contact?.id || contact?.jid;
@@ -1935,6 +1969,9 @@ async function start() {
             const jid = raw.replace(/:\\d+(?=@)/, '');
             if (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) {
                 statusContacts.set(jid, { ...contact, id: jid });
+                while (statusContacts.size > STATUS_CONTACTS_MAX) {
+                    statusContacts.delete(statusContacts.keys().next().value);
+                }
             }
         }
     };
@@ -2310,8 +2347,10 @@ if (!haveSession) {
     process.exit(78);
 }
 
-await loadSettings();
-await loadExtraOwners(true);
+// Batch 10: loadSettings and loadExtraOwners read different Setting keys
+// and touch no shared state, so they run in parallel. loadPlugins stays
+// after them.
+await Promise.all([loadSettings(), loadExtraOwners(true)]);
 await loadPlugins();
 void preloadReactionStickers(); // warm reactions in the background (bundled stickers decode from memory)
 startServer();
