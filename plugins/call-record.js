@@ -9,7 +9,8 @@
 //   .autorec <on|off> — toggle automatic call recording
 //   .rec-to <owner|chat> — where finished recordings are sent
 //   .recs/.recordings [limit] — list saved recordings on disk
-import { getVoipRuntime } from '../lib/dnuz-voip.js';
+import { formatCallTime, getVoipRuntime } from '../lib/dnuz-voip.js';
+import { sendNumberedMenu, autorecOptions } from '../lib/call-menus.js';
 
 const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const shortId = (id) => String(id || '').slice(0, 10);
@@ -79,9 +80,9 @@ const stoprec = {
         try {
             const result = await adapter.stopAndSendRecording(callId, {});
             if (!result?.filePath) {
-                return reply(`⚠️ ${result?.errorReason || 'No media captured (call was silent or too short).'}\n\n${FOOTER}`);
+                return reply(`⚠️ ${result?.errorReason || 'No media captured (call was silent or too short).'}${result?.peerLabel ? `\n👤 Peer: \`${result.peerLabel}\`` : ''}${result?.startedAt ? `\n🕐 Time: ${formatCallTime(result.startedAt)}` : ''}\n\n${FOOTER}`);
             }
-            return reply(`✅ Recording sent (${String(result.kind || '').toUpperCase()}, ${(result.sizeBytes / 1024).toFixed(1)} KB).\n\n${FOOTER}`);
+            return reply(`✅ Recording sent (${String(result.kind || '').toUpperCase()}, ${(result.sizeBytes / 1024).toFixed(1)} KB).\n👤 Peer: \`${result.peerLabel || 'unknown'}\`${result.startedAt ? `\n🕐 Time: ${formatCallTime(result.startedAt)}` : ''}\n\n${FOOTER}`);
         } catch (e) {
             return reply(`❌ Stop recording failed: ${e.message}\n\n${FOOTER}`);
         }
@@ -96,20 +97,22 @@ const autorec = {
     ownerOnly: true,
     reactEmojis: ['🔴', '🎙️'],
     async run(ctx) {
-        const { args = [], prefix, reply, isOwner } = ctx;
+        const { args = [], prefix, reply, isOwner, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
         const adapter = needVoip(reply);
         if (!adapter) return;
         const sub = String(args[0] || '').toLowerCase();
         if (!['on', 'off'].includes(sub)) {
             const settings = adapter.getSettings();
-            return reply(
+            const body =
                 `🎙️ *Auto Call Recording*\n\n` +
                 `Status: ${settings.autoRecord ? '🔴 ON' : 'OFF'}\n` +
                 `Send To: *${settings.recordSendTo}*\n` +
                 `Active Recordings: ${adapter.getActiveRecordingIds().length}\n\n` +
-                `Usage: \`${prefix}autorec <on|off>\`\n\n${FOOTER}`
-            );
+                `Usage: \`${prefix}autorec <on|off>\`\n\n${FOOTER}`;
+            // Numbered menu (base's `.autorec` no-arg options); the body
+            // already ends with the footer, so none is appended.
+            return sendNumberedMenu(sock, jid, { body, footer: '', options: autorecOptions(prefix), quoted: m });
         }
         const settings = adapter.configure({ autoRecord: sub === 'on' });
         return reply(`🎙️ Auto call recording: *${settings.autoRecord ? 'ON' : 'OFF'}*\n📤 Finished recordings will be sent to: *${settings.recordSendTo}*\n\n${FOOTER}`);

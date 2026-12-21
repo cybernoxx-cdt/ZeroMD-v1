@@ -238,18 +238,24 @@ function categoryRows(groups, prefix) {
 }
 
 function buildAllCommands(plugins, prefix, botName) {
+  const groups = makeGroups(plugins);
   const lines = [
     '╭━━〔 📚 ALL COMMANDS 〕━━╮',
     '',
     'Every available command with its details:',
     ''
   ];
-  for (const plugin of plugins) {
-    const name = clean(plugin.name);
-    const details = clean(plugin.desc || plugin.description || 'No description available.');
-    lines.push('▫️ ' + details);
-    lines.push('   `' + prefix + name + '`');
-    lines.push('');
+  for (const key of ORDER) {
+    const list = groups.get(key) || [];
+    if (!list.length) continue;
+    lines.push('━━〔 ' + (LABELS[key] || key) + ' 〕━━', '');
+    for (const plugin of list) {
+      const name = clean(plugin.name);
+      const details = clean(plugin.desc || plugin.description || 'No description available.');
+      lines.push('▫️ ' + details);
+      lines.push('   `' + prefix + name + '`');
+      lines.push('');
+    }
   }
   lines.push('╰━━〔 ' + clean(botName || 'Zero MD') + ' 〕━━╯');
   return lines.join('\n');

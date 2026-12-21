@@ -18,6 +18,7 @@
 //   .raise-hand [id] <on|off> — raise / lower hand
 //   .react-call [id] <emoji> — send an in-call emoji reaction
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
+import { sendNumberedMenu, callsOptions } from '../lib/call-menus.js';
 
 const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const isUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
@@ -55,7 +56,7 @@ const calls = {
     ownerOnly: true,
     reactEmojis: ['📞', '📡'],
     async run(ctx) {
-        const { reply, isOwner } = ctx;
+        const { reply, isOwner, prefix, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
         const adapter = needVoip(reply);
         if (!adapter) return;
@@ -67,9 +68,16 @@ const calls = {
         const ringLines = ringing.length
             ? ringing.map((o) => `\`${shortId(o.callId)}\` | ${o.isVideo ? '🎥' : '🎙️'} \`${String(o.jid || '').split('@')[0]}\` | ringing`)
             : ['No ringing calls'];
-        return reply(
-            `📞 *Live Calls*\n\n*Active (${active.length})*\n${activeLines.join('\n')}\n\n*Ringing (${ringing.length})*\n${ringLines.join('\n')}\n\n${FOOTER}`
-        );
+        const body =
+            `📞 *Live Calls*\n\n*Active (${active.length})*\n${activeLines.join('\n')}\n\n*Ringing (${ringing.length})*\n${ringLines.join('\n')}\n\n${FOOTER}`;
+        // Numbered menu (base's `.calls` options, by ringing/active
+        // state); the body already ends with the footer, so none is
+        // appended.
+        return sendNumberedMenu(sock, jid, {
+            body, footer: '',
+            options: callsOptions(prefix, { ringing: ringing.length > 0, active: active.length > 0 }),
+            quoted: m,
+        });
     },
 };
 

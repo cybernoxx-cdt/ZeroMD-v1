@@ -18,6 +18,7 @@
 // Settings persist in MongoDB collection zeromd_voip_settings; call
 // history in zeromd_voip_calllogs.
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
+import { sendNumberedMenu, callHelpSections, callListOptions, callModeSections } from '../lib/call-menus.js';
 
 const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const clean = (n) => String(n || '').replace(/[^0-9]/g, '');
@@ -87,14 +88,14 @@ const callMode = {
     ownerOnly: true,
     reactEmojis: ['🎛️', '📞'],
     async run(ctx) {
-        const { args = [], prefix, reply, isOwner } = ctx;
+        const { args = [], prefix, reply, isOwner, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
         const adapter = needVoip(reply);
         if (!adapter) return;
         const mode = String(args[0] || '').toLowerCase();
         if (!VALID_MODES.includes(mode)) {
             const s = adapter.getSettings();
-            return reply(
+            const body =
                 `📞 *Call Mode*\n\nCurrent: *${s.callMode}*\n\n` +
                 `Modes: ${VALID_MODES.map((m) => `\`${m}\``).join(' ')}\n` +
                 `• both — answer audio & video calls\n` +
@@ -102,8 +103,10 @@ const callMode = {
                 `• video — answer video calls only\n` +
                 `• reject — auto-reject incoming calls\n` +
                 `• ignore — leave incoming calls ringing\n\n` +
-                `Usage: \`${prefix}call-mode <mode>\`\n\n${FOOTER}`
-            );
+                `Usage: \`${prefix}call-mode <mode>\`\n\n${FOOTER}`;
+            // Numbered menu (base's `.call-mode` no-arg options); the
+            // body already ends with the footer, so none is appended.
+            return sendNumberedMenu(sock, jid, { body, footer: '', sections: callModeSections(prefix), quoted: m });
         }
         adapter.configure({ callMode: mode });
         return reply(`✅ Call mode set to \`${mode}\`\n\n${FOOTER}`);
@@ -366,9 +369,9 @@ const callList = {
     ownerOnly: true,
     reactEmojis: ['📋', '📞'],
     async run(ctx) {
-        const { prefix, reply, isOwner } = ctx;
+        const { prefix, reply, isOwner, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
-        return reply(
+        const body =
             `📋 *All Call Commands*\n\n` +
             `*Outbound Voice & Video*\n` +
             `*${prefix}vcall <number>* — Place a video call\n` +
@@ -406,27 +409,29 @@ const callList = {
             `*${prefix}call-stats* / *${prefix}call-log [limit]*\n` +
             `*${prefix}call-block <num>* / *${prefix}call-unblock <num>* / *${prefix}call-blocklist*\n` +
             `*${prefix}call-status* — VoIP status\n` +
-            `*${prefix}c-ping* — Processing speed & uptime\n\n${FOOTER}`
-        );
+            `*${prefix}c-ping* — Processing speed & uptime\n\n${FOOTER}`;
+        // Numbered menu (base's `.call-list` 3 options); the body already
+        // ends with the footer, so none is appended.
+        return sendNumberedMenu(sock, jid, { body, footer: '', options: callListOptions(prefix), quoted: m });
     },
 };
 
 const callHelp = {
     name: 'callhelp',
-    aliases: ['call-help'],
+    aliases: ['call-help', 'cmenu'],
     category: 'call',
     desc: 'VoIP menu & status (owner only)',
     ownerOnly: true,
     reactEmojis: ['📞', '〹'],
     async run(ctx) {
-        const { prefix, reply, isOwner, state } = ctx;
+        const { prefix, reply, isOwner, state, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
         const adapter = needVoip(reply);
         if (!adapter) return;
         const s = adapter.getSettings();
         const active = adapter.getActiveCalls().length;
         const ringing = adapter.getRinging().length;
-        return reply(
+        const body =
             `📞 *Zero MD Calls*\n\n` +
             `*Status*\n` +
             `Auto Call: ${state?.callOn ? '🟢 ON' : '🔴 OFF'}\n` +
@@ -435,27 +440,56 @@ const callHelp = {
             `Auto Rec: ${s.autoRecord ? '🔴 ON' : 'OFF'} (${s.recordSendTo})\n` +
             `Engine: \`@dnuzi/baileys\` VoIP\n` +
             `Active: ${active} | Ringing: ${ringing}\n\n` +
-            `*Voice & Video*\n` +
+            `*Voice & Video Calls*\n` +
             `${prefix}vcall <num> — video call\n` +
             `${prefix}acall <num> — voice call\n` +
-            `${prefix}call-many <n1,n2> — multi-call\n` +
-            `${prefix}call-link [audio|video] — call link\n` +
-            `${prefix}record / ${prefix}stoprec — call recorder\n\n` +
+            `${prefix}vcall-play <num> <url> — voice call with custom audio\n` +
+            `${prefix}vidcall-play <num> <url> — video call with custom video\n` +
+            `${prefix}call-many <n1,n2,...> [url] — dial several numbers at once\n` +
+            `${prefix}call-link [audio|video] — create a WhatsApp call link\n` +
+            `${prefix}gcall <url> — call group members (multi-dial, in a group)\n\n` +
+            `*Active Call Controls*\n` +
+            `${prefix}calls — list active & ringing calls\n` +
+            `${prefix}accept [id] — answer a ringing call\n` +
+            `${prefix}reject-call [id] — decline a ringing call\n` +
+            `${prefix}hangup [id|all] — end one, latest, or all calls\n` +
+            `${prefix}call-mute [id] — mute the mic in a call\n` +
+            `${prefix}call-unmute [id] — unmute the mic in a call\n` +
+            `${prefix}silent [id] <on|off> — silence / resume call audio & video\n` +
+            `${prefix}upgrade-video [id] — upgrade an audio call to video\n` +
+            `${prefix}share-screen [id] <on|off> — toggle screen share flag\n` +
+            `${prefix}play-audio [id] <url> — swap audio in an active call\n` +
+            `${prefix}play-video [id] <url> — swap video in an active call\n` +
+            `${prefix}raise-hand [id] <on|off> — raise / lower hand\n` +
+            `${prefix}react-call [id] <emoji> — send an in-call emoji reaction\n\n` +
             `*Auto Call*\n` +
-            `${prefix}call on / ${prefix}call off — auto-answer\n` +
-            `${prefix}call-status — status\n` +
-            `${prefix}calls — live calls\n` +
-            `${prefix}call-list — all commands\n\n` +
+            `${prefix}call <on|off> — auto-answer incoming calls\n` +
+            `${prefix}call-status — VoIP status\n` +
+            `${prefix}call-list — all call commands\n\n` +
             `*Modes*\n` +
-            `${prefix}call-mode both|audio|video|reject|ignore\n\n` +
-            `*Media, Recording & Logs*\n` +
-            `${prefix}call-media — media URLs\n` +
-            `${prefix}autorec on|off — auto-record\n` +
-            `${prefix}recs — saved recordings\n` +
-            `${prefix}call-stats — statistics\n` +
-            `${prefix}call-log — recent calls\n` +
-            `${prefix}call-blocklist — blocked numbers\n\n${FOOTER}`
-        );
+            `${prefix}call-mode <both|audio|video|reject|ignore> — how incoming calls are handled\n` +
+            `${prefix}call-res <240p|360p|480p|720p|1080p> — default video resolution\n` +
+            `${prefix}call-loop <on|off> — loop media playback\n` +
+            `${prefix}call-delay <0-30> — delay before auto-answer (seconds)\n\n` +
+            `*Media & Recording*\n` +
+            `${prefix}set-audio <url> — set & preload the default audio\n` +
+            `${prefix}set-video <url> — set & preload the default video\n` +
+            `${prefix}call-media — current media URLs\n` +
+            `${prefix}record [id] — manually record a call\n` +
+            `${prefix}stoprec [id] — stop recording & send it\n` +
+            `${prefix}autorec <on|off> — auto-record calls\n` +
+            `${prefix}rec-to <owner|chat> — where recordings are sent\n` +
+            `${prefix}recs [limit] — list saved recordings\n\n` +
+            `*Logs & Blocking*\n` +
+            `${prefix}call-stats — call statistics\n` +
+            `${prefix}call-log [limit] — recent calls\n` +
+            `${prefix}call-block <num> — block a caller (auto-reject)\n` +
+            `${prefix}call-unblock <num> — unblock a caller\n` +
+            `${prefix}call-blocklist — blocked numbers\n` +
+            `${prefix}c-ping — processing speed & uptime\n\n${FOOTER}`;
+        // Numbered menu (base's `.call-menu` 20 options, 4 sections);
+        // the body already ends with the footer, so none is appended.
+        return sendNumberedMenu(sock, jid, { body, footer: '', sections: callHelpSections(prefix), quoted: m });
     },
 };
 

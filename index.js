@@ -8,6 +8,7 @@ import { findOwnerNumber } from './lib/owner-match.js';
 import { extractCommandText } from './lib/extract-command.js';
 import { sendConnectNotice } from './lib/connect-notice.js';
 import { sendReply, sendButton } from './lib/reply.js';
+import { sendNumberedMenu, takeMenu, cPingOptions, callStatusOptions } from './lib/call-menus.js';
 import fs from 'fs';
 import crypto from 'crypto';
 import sharp from 'sharp';
@@ -1472,9 +1473,9 @@ async function executeCommand(sock, m) {
 
     const isCall = name === 'call' && !extra && (arg === undefined || arg === 'on' || arg === 'off');
     const isMenu = ['call-menu', 'callmenu'].includes(name) && arg === undefined;
-    const isPing = name === 'c-ping' && arg === undefined;
-    const isVcall = name === 'vcall';
-    const isAcall = name === 'acall';
+    const isPing = (name === 'c-ping' || name === 'cping') && arg === undefined;
+    const isVcall = ['vcall', 'videocall', 'vidcall'].includes(name);
+    const isAcall = ['acall', 'voicecall'].includes(name);
     const isMode = name === 'mode';
     const isSelf = name === 'self';
     const isPublic = name === 'public';
@@ -1564,6 +1565,20 @@ async function executeCommand(sock, m) {
     // mode/owner gate (C3): in self mode a non-owner's plain "2" reply was
     // dropped here, so the selection session could never complete.
     if (trimmed && !trimmed.toLowerCase().startsWith(prefix)) {
+        // Numbered-reply menus (lib/call-menus.js, ported from the base):
+        // a bare 1–2 digit reply from the owner picks the numbered option
+        // of the pending menu for this chat and re-dispatches the picked
+        // command string through the NORMAL handler, so inline commands
+        // (.call on, .c-ping, ...) work too. No menu pending, a digit out
+        // of range, or a non-owner digit falls through untouched, so
+        // CineSubz / promptStages digit replies keep working.
+        if (/^\d{1,2}$/.test(trimmed) && isOwner) {
+            const picked = takeMenu(jid, Number(trimmed));
+            if (picked) {
+                await executeCommand(sock, { ...m, message: { conversation: picked } });
+                return;
+            }
+        }
         // Self mode: non-owners get no response at all, not even through
         // plain-text selection replies.
         // Self mode: silently drop non-owner plain messages — no log line
@@ -1736,7 +1751,9 @@ async function executeCommand(sock, m) {
         if (arg === 'off') {
             await setCallOn(false);
         }
-        await reply(STATUS_TEXT());
+        // Numbered menu (base's `.call` status options); STATUS_TEXT()
+        // already ends with the footer, so no second footer is appended.
+        await sendNumberedMenu(sock, jid, { body: STATUS_TEXT(), footer: '', options: callStatusOptions(prefix), quoted: m });
         return;
     }
 
@@ -1750,6 +1767,9 @@ async function executeCommand(sock, m) {
         } catch {
             await sock.sendMessage(jid, { text: result });
         }
+        // Numbered menu (base's `.c-ping` options) as a follow-up: the
+        // Pinging.../edit flow above is kept exactly as-is.
+        await sendNumberedMenu(sock, jid, { body: '🏓 *Quick actions*', options: cPingOptions(prefix), quoted: m });
     }
 }
 

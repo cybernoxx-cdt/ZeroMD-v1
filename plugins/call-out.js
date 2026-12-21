@@ -10,6 +10,7 @@
 // audio <=20 MB, video <=50 MB) instead of the bot's conversion pipeline,
 // exactly like the base. Dnuz ends the call when the media finishes.
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
+import { sendNumberedMenu, callLinkOptions } from '../lib/call-menus.js';
 
 const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const clean = (n) => String(n || '').replace(/[^0-9]/g, '');
@@ -121,14 +122,17 @@ const callLink = {
     ownerOnly: true,
     reactEmojis: ['🔗', '📞'],
     async run(ctx) {
-        const { args = [], prefix, reply, isOwner } = ctx;
+        const { args = [], prefix, reply, isOwner, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
         const adapter = needVoip(reply);
         if (!adapter) return;
         const media = String(args[0] || 'audio').toLowerCase() === 'video' ? 'video' : 'audio';
         try {
             const { url } = await adapter.createCallLink(media);
-            return reply(`📞 *${media.toUpperCase()} Call Link*\n\nLink: ${url}\nMedia: *${media}*\n\n${FOOTER}`);
+            const body = `📞 *${media.toUpperCase()} Call Link*\n\nLink: ${url}\nMedia: *${media}*\n\n${FOOTER}`;
+            // Numbered menu (base's `.call-link` option); the body
+            // already ends with the footer, so none is appended.
+            return sendNumberedMenu(sock, jid, { body, footer: '', options: callLinkOptions(prefix), quoted: m });
         } catch (e) {
             return reply(`❌ Create call link failed: ${e.message}\n\n${FOOTER}`);
         }
