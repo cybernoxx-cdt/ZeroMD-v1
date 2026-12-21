@@ -11,7 +11,9 @@
 //     (V1 names: .call-mute / .call-unmute — plain .mute/.unmute are
 //     the group close/open commands in plugins/group-management.js)
 //   .silent [id] [on|off] — silence / resume call audio & video
-//   .upgrade-video [id] — upgrade an active audio call to video
+//   .upgrade-video [id] — re-assert video on a live call: upgrade an
+//     audio call to video, or re-send the video upgrade when the peer
+//     hears audio but sees no video on a .vcall (batch 20 fix)
 //   .share-screen [id] <on|off> — toggle screen-share signaling
 //   .play-audio [id] <url> — load/swap audio into an active call
 //   .play-video [id] <url> — load/swap video into an active call
@@ -219,7 +221,7 @@ const upgradeVideo = {
     name: 'upgrade-video',
     aliases: [],
     category: 'call',
-    desc: 'Upgrade an active audio call to video (owner only)',
+    desc: 'Re-assert video on a live call — upgrade audio to video, or re-send the video upgrade when the peer sees no video (owner only)',
     ownerOnly: true,
     reactEmojis: ['🎥', '📞'],
     async run(ctx) {
@@ -231,8 +233,8 @@ const upgradeVideo = {
         if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
         const ok = await adapter.upgradeToVideo(callId);
         return reply(ok
-            ? `🎥 Upgraded call \`${shortId(callId)}\` to video.`
-            : `❌ Upgrade failed — the peer may have rejected it, or the call is already video.\n\n${FOOTER}`);
+            ? `🎥 Video upgrade re-sent on call \`${shortId(callId)}\` — the peer should see the video now.`
+            : `❌ Upgrade failed — the peer may have rejected it.\n\n${FOOTER}`);
     },
 };
 

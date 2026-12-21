@@ -387,7 +387,7 @@ const callList = {
             `*${prefix}hangup [id|all]* — End one, latest, or all calls\n` +
             `*${prefix}call-mute [id]* / *${prefix}call-unmute [id]* — Toggle mic\n` +
             `*${prefix}silent [id] [on|off]* — Silence/resume call audio & video\n` +
-            `*${prefix}upgrade-video [id]* — Upgrade audio call to video\n` +
+            `*${prefix}upgrade-video [id]* — Re-send the video upgrade (peer sees no video)\n` +
             `*${prefix}share-screen [id] <on|off>* — Toggle screen share flag\n` +
             `*${prefix}play-audio [id] <url>* — Swap audio in active call\n` +
             `*${prefix}play-video [id] <url>* — Swap video in active call\n` +
@@ -456,7 +456,7 @@ const callHelp = {
             `${prefix}call-mute [id] — mute the mic in a call\n` +
             `${prefix}call-unmute [id] — unmute the mic in a call\n` +
             `${prefix}silent [id] <on|off> — silence / resume call audio & video\n` +
-            `${prefix}upgrade-video [id] — upgrade an audio call to video\n` +
+            `${prefix}upgrade-video [id] — re-send the video upgrade on a live call\n` +
             `${prefix}share-screen [id] <on|off> — toggle screen share flag\n` +
             `${prefix}play-audio [id] <url> — swap audio in an active call\n` +
             `${prefix}play-video [id] <url> — swap video in an active call\n` +
