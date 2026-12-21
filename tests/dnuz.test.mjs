@@ -99,6 +99,6 @@ test('incoming video is accepted with its media on the initial accept', async ()
 });
 
 test('native call helpers fail closed when native methods are unavailable', async () => {
-    await assert.rejects(placeNativeControllerCall({}, '94770000000', '/tmp/video.mp4', 'video', '480p'), /controller.place unavailable/);
-    await assert.rejects(acceptIncomingWithMedia({}, 'incoming-id', '/tmp/video.mp4', 'video', '480p'), /voip.accept unavailable/);
+    assert.throws(() => placeNativeControllerCall({}, '94770000000', '/tmp/video.mp4', 'video', '480p'), /controller.place unavailable/);
+    assert.throws(() => acceptIncomingWithMedia({}, 'incoming-id', '/tmp/video.mp4', 'video', '480p'), /voip.accept unavailable/);
 });
