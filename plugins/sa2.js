@@ -12,8 +12,8 @@ import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const exec = promisify(execFile);
 const ffprobePath = ffprobeStatic?.path || ffprobeStatic;
 const MAX_SEC = 25, MAX_AUDIO_SEC = 25, SESSION_SEC = 60, MAX_BYTES = 80 * 1024 * 1024;
-const DEFAULT_PACK = 'SHAVIYA XMD';
-const STICKER_AUTHOR = '𝑺𝒉𝒂𝒗𝒊𝒚𝒂 𝑿𝑴𝑫 🥷';
+const DEFAULT_PACK = 'ZeroMD';
+const STICKER_AUTHOR = 'Savendra Dampriya';
 const sessions = globalThis.__godVoipSmartAudioStickerSessions ||= new Map();
 // Every input is center-cropped to a true 512x512 square sticker.
 // No blur, no transparent padding, and no aspect-ratio preservation:
@@ -198,7 +198,7 @@ async function stickerWebp(buffer, animated) {
 }
 function exifData(pack, author) {
     const json = Buffer.from(JSON.stringify({
-        'sticker-pack-id':'com.godvoipmd.audiosticker',
+        'sticker-pack-id':'com.zeromd.audiosticker',
         'sticker-pack-name':String(pack || 'Zero MD').slice(0,128),
         'sticker-pack-publisher':String(author || 'Zero MD').slice(0,128),
         emojis:['🔊'],
