@@ -20,9 +20,10 @@
 //   .raise-hand [id] <on|off> — raise / lower hand
 //   .react-call [id] <emoji> — send an in-call emoji reaction
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
-import { sendNumberedMenu, callsOptions } from '../lib/call-menus.js';
+import { sendNumberedMenu, callsOptions, FOOTER } from '../lib/call-menus.js';
 
-const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+// Batch 30: the footer lives in lib/call-menus.js (one place) and is
+// reused here — `ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ`, exactly once per message.
 const isUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
 const shortId = (id) => String(id || '').slice(0, 10);
 
@@ -79,22 +80,27 @@ const calls = {
             ? active.map((c) => {
                 const state = engineStateById.get(c.callId)?.state || 'active';
                 const dir = c.direction || 'outgoing';
-                return `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} ${dir} · ${state} | \`${String(c.peerJid || '').split('@')[0]}\` (${c.durationSec}s)${c.isRecording ? ' [REC]' : ''}${c.isSilenced ? ' [SILENT]' : ''}`;
+                return `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} \`${dir}\` · \`${state}\` | \`${String(c.peerJid || '').split('@')[0]}\` (\`${c.durationSec}s\`)${c.isRecording ? ' [REC]' : ''}${c.isSilenced ? ' [SILENT]' : ''}`;
             })
-            : ['No active calls'];
+            : ['_No active calls._'];
         const ringLines = ringing.length
-            ? ringing.map((o) => `\`${shortId(o.callId)}\` | ${o.isVideo ? '🎥' : '🎙️'} incoming · ringing | \`${String(o.jid || '').split('@')[0]}\`${o.canAccept === false ? ' [BLOCKED]' : ''}`)
-            : ['No ringing calls'];
+            ? ringing.map((o) => `\`${shortId(o.callId)}\` | ${o.isVideo ? '🎥' : '🎙️'} \`incoming\` · \`ringing\` | \`${String(o.jid || '').split('@')[0]}\`${o.canAccept === false ? ' [BLOCKED]' : ''}`)
+            : ['_No ringing calls._'];
         const engineLines = engine
             ? (managerActive.length
-                ? managerActive.map((c) => `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} ${c.direction || '?'} · ${c.state || '?'} | \`${String(c.peerJid || '').split('@')[0]}\`${c.acceptBlocked ? ' [BLOCKED]' : ''}${liveIds.has(c.callId) ? '' : ' ⚠️ not tracked by adapter'}`)
-                : ['No library calls'])
+                ? managerActive.map((c) => `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} \`${c.direction || '?'}\` · \`${c.state || '?'}\` | \`${String(c.peerJid || '').split('@')[0]}\`${c.acceptBlocked ? ' [BLOCKED]' : ''}${liveIds.has(c.callId) ? '' : ' ⚠️ _not tracked by adapter_'}`)
+                : ['_No library calls._'])
             : [];
         const mismatch = engine && (managerActive.length !== active.length || stuck.length > 0)
-            ? `\n⚠️ Engine counts ${managerActive.length} active but the adapter tracks ${active.length}${stuck.length ? ` — ${stuck.length} slot(s) may be stuck` : ''}`
+            ? `\n⚠️ Engine counts \`${managerActive.length}\` active but the adapter tracks \`${active.length}\`${stuck.length ? ` — \`${stuck.length}\` slot(s) may be stuck` : ''}`
             : '';
         const body =
-            `📞 *Live Calls*\n\n*Active (${active.length})*\n${activeLines.join('\n')}\n\n*Ringing (${ringing.length})*\n${ringLines.join('\n')}${engine ? `\n\n*Engine (${engine.maxConcurrentCalls ?? '?'} max)*\n${engineLines.join('\n')}${mismatch}` : ''}\n\n${FOOTER}`;
+            `╭━━━〔 📞 LIVE CALLS 〕━━━╮\n\n` +
+            `*Active:* \`${active.length}\` | *Ringing:* \`${ringing.length}\` | *Engine:* \`${engine?.maxConcurrentCalls ?? '?'} max\`\n\n` +
+            `*Active:*\n${activeLines.join('\n')}\n\n` +
+            `*Ringing:*\n${ringLines.join('\n')}` +
+            (engine ? `\n\n*Engine:*\n${engineLines.join('\n')}${mismatch}` : '') +
+            `\n\n${FOOTER}`;
         // Numbered menu (base's `.calls` options, by ringing/active
         // state); the body already ends with the footer, so none is
         // appended.
@@ -120,9 +126,9 @@ const accept = {
         if (!adapter) return;
         try {
             const call = await adapter.acceptOffer(args[0]);
-            return reply(`✅ Accepted ${call ? 'call' : ''} \`${shortId(call?.callId)}\``);
+            return reply(`✅ *Accepted:* \`${shortId(call?.callId)}\`\n\n${FOOTER}`);
         } catch (e) {
-            return reply(`❌ Accept error: ${e.message}\n\n${FOOTER}`);
+            return reply(`❌ *Accept error:* ${e.message}\n\n${FOOTER}`);
         }
     },
 };
@@ -145,9 +151,9 @@ const reject = {
         if (!adapter) return;
         try {
             await adapter.rejectOffer(args[0]);
-            return reply('🚫 Call rejected.');
+            return reply(`🚫 *Call rejected.*\n\n${FOOTER}`);
         } catch (e) {
-            return reply(`❌ Reject error: ${e.message}\n\n${FOOTER}`);
+            return reply(`❌ *Reject error:* ${e.message}\n\n${FOOTER}`);
         }
     },
 };
@@ -166,14 +172,14 @@ const hangup = {
         if (!adapter) return;
         if (String(args[0] || '').toLowerCase() === 'all') {
             const n = adapter.getActiveCalls().length;
-            if (!n) return reply(`ℹ️ No active calls to hang up.\n\n${FOOTER}`);
+            if (!n) return reply(`ℹ️ _No active calls to hang up._\n\n${FOOTER}`);
             await adapter.hangup();
-            return reply(`📴 Hung up ${n} call${n === 1 ? '' : 's'}.\n\n${FOOTER}`);
+            return reply(`📴 *Hung up:* \`${n} call${n === 1 ? '' : 's'}\`\n\n${FOOTER}`);
         }
         const callId = resolveCallId(adapter, args);
-        if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
+        if (!callId) return reply(`ℹ️ _No active call found._\n\n${FOOTER}`);
         const ok = await adapter.hangup(callId);
-        return reply(ok ? `📴 Hung up call \`${shortId(callId)}\`` : `ℹ️ No active call found.\n\n${FOOTER}`);
+        return reply(ok ? `📴 *Hung up:* \`${shortId(callId)}\`\n\n${FOOTER}` : `ℹ️ _No active call found._\n\n${FOOTER}`);
     },
 };
 
@@ -195,9 +201,9 @@ const mute = {
         const adapter = needVoip(reply);
         if (!adapter) return;
         const callId = resolveCallId(adapter, args);
-        if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
+        if (!callId) return reply(`ℹ️ _No active call found._\n\n${FOOTER}`);
         const ok = await adapter.mute(callId, true);
-        return reply(ok ? `🔇 Muted call \`${shortId(callId)}\`` : `ℹ️ No active call found.\n\n${FOOTER}`);
+        return reply(ok ? `🔇 *Muted:* \`${shortId(callId)}\`\n\n${FOOTER}` : `ℹ️ _No active call found._\n\n${FOOTER}`);
     },
 };
 
@@ -214,9 +220,9 @@ const unmute = {
         const adapter = needVoip(reply);
         if (!adapter) return;
         const callId = resolveCallId(adapter, args);
-        if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
+        if (!callId) return reply(`ℹ️ _No active call found._\n\n${FOOTER}`);
         const ok = await adapter.mute(callId, false);
-        return reply(ok ? `🔊 Unmuted call \`${shortId(callId)}\`` : `ℹ️ No active call found.\n\n${FOOTER}`);
+        return reply(ok ? `🔊 *Unmuted:* \`${shortId(callId)}\`\n\n${FOOTER}` : `ℹ️ _No active call found._\n\n${FOOTER}`);
     },
 };
 
@@ -234,11 +240,11 @@ const silent = {
         if (!adapter) return;
         const hasId = args[0] && !['on', 'off'].includes(String(args[0]).toLowerCase());
         const callId = hasId ? args[0] : resolveCallId(adapter, []);
-        if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
+        if (!callId) return reply(`ℹ️ _No active call found._\n\n${FOOTER}`);
         const want = hasId ? onOffArg(args, 1) : onOffArg(args, 0);
         const result = await adapter.silent(callId, want === null ? undefined : want);
-        if (result === false) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
-        return reply(`${result ? '🔕 Silenced' : '🔊 Resumed'} call \`${shortId(callId)}\``);
+        if (result === false) return reply(`ℹ️ _No active call found._\n\n${FOOTER}`);
+        return reply(`${result ? '🔕 *Silenced:*' : '🔊 *Resumed:*'} \`${shortId(callId)}\`\n\n${FOOTER}`);
     },
 };
 
@@ -258,8 +264,8 @@ const upgradeVideo = {
         if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);
         const ok = await adapter.upgradeToVideo(callId);
         return reply(ok
-            ? `🎥 Video upgrade re-sent on call \`${shortId(callId)}\` — the peer should see the video now.`
-            : `❌ Upgrade failed — the peer may have rejected it.\n\n${FOOTER}`);
+            ? `🎥 Video upgrade re-sent on call \`${shortId(callId)}\` — _the peer should see the video now._\n\n${FOOTER}`
+            : `❌ *Upgrade failed* — _the peer may have rejected it._\n\n${FOOTER}`);
     },
 };
 
@@ -282,8 +288,8 @@ const shareScreen = {
         const on = want === null ? true : want;
         const ok = await adapter.shareScreen(callId, on);
         return reply(ok
-            ? `🖥️ Screen share *${on ? 'ON' : 'OFF'}* on \`${shortId(callId)}\``
-            : `ℹ️ No active call found.\n\n${FOOTER}`);
+            ? `🖥️ *Screen share:* \`${on ? 'ON' : 'OFF'}\` on \`${shortId(callId)}\`\n\n${FOOTER}`
+            : `ℹ️ _No active call found._\n\n${FOOTER}`);
     },
 };
 
@@ -356,8 +362,8 @@ const raiseHand = {
         const on = want === null ? true : want;
         const ok = await adapter.raiseHand(callId, on);
         return reply(ok
-            ? `✋ Hand ${on ? 'raised' : 'lowered'} on \`${shortId(callId)}\``
-            : `ℹ️ No active call found.\n\n${FOOTER}`);
+            ? `✋ *Hand ${on ? 'raised' : 'lowered'}:* \`${shortId(callId)}\`\n\n${FOOTER}`
+            : `ℹ️ _No active call found._\n\n${FOOTER}`);
     },
 };
 
@@ -379,8 +385,8 @@ const reactCall = {
         if (!emoji) return reply(`Usage: \`${prefix}react-call [callId] <emoji>\``);
         const ok = await adapter.react(callId, String(emoji).slice(0, 8));
         return reply(ok
-            ? `Sent reaction ${emoji} on \`${shortId(callId)}\``
-            : '⚠️ Reaction not available until the call connects.');
+            ? `✅ *Reaction sent:* ${emoji} on \`${shortId(callId)}\`\n\n${FOOTER}`
+            : `⚠️ _Reaction not available until the call connects._\n\n${FOOTER}`);
     },
 };
 

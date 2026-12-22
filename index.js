@@ -222,19 +222,21 @@ const MENU_TEXT = () => [
 // one OFF look like everything is off.
 async function buildCallStatusText(saveOutcome = null) {
     const lines = [
+        '╭━━━〔 📞 AUTO CALL 〕━━━╮',
+        '',
         `📞 *Auto Call:* ${statusIcon()}`,
         '',
         CALL_ON
-            ? 'Configured media auto-plays only for incoming one-to-one calls.'
-            : 'The bot ignores calls until you turn it ON.',
+            ? '_Configured media auto-plays only for incoming one-to-one calls._'
+            : '_The bot ignores calls until you turn it ON._',
         '',
     ];
     // Batch 29: per-number auto-answer OFF list for this session.
     const offList = [...getNoAnswerSet()].sort();
     lines.push(
         offList.length
-            ? `📵 *No-answer:* ${offList.length} number${offList.length === 1 ? '' : 's'} — ${offList.slice(0, 5).map((n) => `\`+${n}\``).join(', ')}${offList.length > 5 ? ` (+${offList.length - 5} more)` : ''} — use \`.noanswer\` to manage.`
-            : '📵 *No-answer:* none — every number is auto-answered. Use `.noanswer <number> off` to turn one off.',
+            ? `📵 *No-answer:* \`${offList.length}\` number${offList.length === 1 ? '' : 's'} — ${offList.slice(0, 5).map((n) => `\`+${n}\``).join(', ')}${offList.length > 5 ? ` (+${offList.length - 5} more)` : ''} — _Manage with \`.noanswer\`._`
+            : '📵 *No-answer:* none — _every number is auto-answered._ _Manage with `.noanswer`._',
         '',
     );
     if (saveOutcome && !saveOutcome.verified) {
@@ -248,17 +250,17 @@ async function buildCallStatusText(saveOutcome = null) {
                 for (const r of rows) {
                     const label = r.legacy ? 'legacy shared key' : r.sessionKey;
                     const mine = !r.legacy && r.sessionKey === SESSION_KEY ? ' ← this session' : '';
-                    lines.push(`• \`${label}\` — ${r.value ? '🟢 ON' : '🔴 OFF'}${mine}`);
+                    lines.push(`• \`${label}\` — ${r.value ? '🟢 `ON`' : '🔴 `OFF`'}${mine}`);
                 }
-                lines.push('', 'Sessions with no saved key boot to the default (OFF).');
+                lines.push('', '_Sessions with no saved key boot to the default (`OFF`)._');
             }
         } catch (e) {
             lines.push(`⚠️ Could not read other sessions’ states: ${String(e?.message || e).slice(0, 120)}`);
         }
     } else {
-        lines.push('⚠️ MongoDB is down — showing this session only (local file).');
+        lines.push('_⚠️ MongoDB is down — showing this session only (local file)._');
     }
-    lines.push('', `Use ${prefix}callhelp for all commands.`, '', texts.footer);
+    lines.push('', `_Use \`${prefix}callhelp\` for all commands._`, '', texts.footer);
     return lines.join('\n');
 }
 
@@ -1376,13 +1378,13 @@ async function handleDial(sock, m, jid, kind, rawArgs, reply) {
     const numbers = [...new Set([...numberPart.matchAll(/\+?\d[\d\s-]{6,17}\d/g)].map(x => clean(x[0])))];
     const residue = numberPart.replace(/[()+\s,;\d-]/g, '');
     if (residue || numbers.length < 1 || numbers.length > MAX_CONCURRENT_CALLS || numbers.some(n => n.length < 8 || n.length > 15)) {
-        await reply(`❌ Wrong number format. Give 1 to ${MAX_CONCURRENT_CALLS} numbers.
+        await reply(`❌ *Wrong number format.* _Give 1 to \`${MAX_CONCURRENT_CALLS}\` numbers._
 
 *Examples:*
-${prefix}${cmd} 94771234567
-${prefix}${cmd} 94771234567,94777654321
-${prefix}${cmd} 94771234567 94777654321 https://site.com/any-audio-link
-${prefix}${cmd} 94771234567 <url1> <url2> — playlist (up to 5 links, plays in order)
+\`${prefix}${cmd} 94771234567\`
+\`${prefix}${cmd} 94771234567,94777654321\`
+\`${prefix}${cmd} 94771234567 94777654321 https://site.com/any-audio-link\`
+\`${prefix}${cmd} 94771234567 <url1> <url2> — playlist (up to 5 links, plays in order)\`
 
 ${texts.footer}`);
         return;
@@ -1399,13 +1401,13 @@ ${texts.footer}`);
     const statusText = (stage, lines = []) => [
         `╭━━〔 ✦ ${label.toUpperCase()} CALLS 〕━━╮`,
         '',
-        `📡 *Status:* ${stage}`,
-        `👥 *Targets:* ${numbers.length}`,
-        `✅ *Processed:* ${lines.length}/${numbers.length}`,
+        `📡 *Status:* \`${stage}\``,
+        `👥 *Targets:* \`${numbers.length}\``,
+        `✅ *Processed:* \`${lines.length}/${numbers.length}\``,
         '',
         ...numbers.map((number, index) => {
             const result = lines[index];
-            return result ? result : `⏳ +${number} — waiting`;
+            return result ? result : `⏳ \`+${number}\` — _waiting_`;
         }),
         '',
         texts.footer,
@@ -1433,7 +1435,7 @@ ${texts.footer}`);
         return;
     }
 
-    const lines = numbers.map(number => `⏳ +${number} — waiting`);
+    const lines = numbers.map(number => `⏳ \`+${number}\` — _waiting_`);
     const activeCalls = new Set();
     let finishedCount = 0;
     let batchFinished = false;
@@ -1470,11 +1472,11 @@ ${texts.footer}`);
                 await updateStatus(batchFinished ? 'Call updates' : `Calling · ${activeCalls.size} active`, lines);
                 await finishBatchIfReady();
             };
-            call.on('ringing', () => { void setLive(`📳 +${number} — ringing`); });
+            call.on('ringing', () => { void setLive(`📳 \`+${number}\` — _ringing_`); });
             watchCallState(call, (state) => {
-                if (state === 4 || state === 5) void setLive(`📞 +${number} — answered, connecting media…`);
+                if (state === 4 || state === 5) void setLive(`📞 \`+${number}\` — _answered, connecting media…_`);
             });
-            call.on('connected', () => { void setLive(`✅ +${number} — answered / connected`); });
+            call.on('connected', () => { void setLive(`✅ \`+${number}\` — _answered / connected_`); });
             let answered = false;
             call.on('connected', () => { answered = true; });
             call.on('ended', reason => {
@@ -1483,14 +1485,14 @@ ${texts.footer}`);
                 const elsewhere = /elsewhere/.test(detail);
                 const noAnswer = !answered && /timeout|no.?answer|unanswered|ended|remote_end/.test(detail);
                 const label = declined ? 'declined' : elsewhere ? 'answered on another device' : noAnswer ? 'no answer' : 'ended';
-                void setLive(`${declined ? '🚫' : '📴'} +${number} — ${label}${detail ? ' (' + detail.slice(0, 70) + ')' : ''}`, true);
+                void setLive(`${declined ? '🚫' : '📴'} \`+${number}\` — _${label}${detail ? ' (' + detail.slice(0, 70) + ')' : ''}_`, true);
             });
-            call.on('rejected', reason => { void setLive(`🚫 +${number} — declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}`, true); });
-            call.on('declined', reason => { void setLive(`🚫 +${number} — declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}`, true); });
-            call.on('error', error => { void setLive(`❌ +${number} — ${error?.message || 'call error'}`, true); });
-            await setLive(`📡 +${number} — dialing`);
+            call.on('rejected', reason => { void setLive(`🚫 \`+${number}\` — _declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}_`, true); });
+            call.on('declined', reason => { void setLive(`🚫 \`+${number}\` — _declined${reason ? ' (' + String(reason).slice(0, 70) + ')' : ''}_`, true); });
+            call.on('error', error => { void setLive(`❌ \`+${number}\` — _${error?.message || 'call error'}_`, true); });
+            await setLive(`📡 \`+${number}\` — _dialing_`);
         } catch (e) {
-            await setTargetStatus(index, `❌ +${number} — ${e?.message || 'Call failed'}`, true);
+            await setTargetStatus(index, `❌ \`+${number}\` — _${e?.message || 'Call failed'}_`, true);
         }
     }
     batchFinished = true;

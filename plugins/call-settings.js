@@ -23,7 +23,7 @@
 // history in zeromd_voip_calllogs.
 import { Button } from '@dnuzi/baileys';
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
-import { sendNumberedMenu, callHelpSections, callListOptions, callModeSections } from '../lib/call-menus.js';
+import { sendNumberedMenu, callHelpSections, callListOptions, callModeSections, FOOTER } from '../lib/call-menus.js';
 // Batch 29: per-number auto-answer OFF (.noanswer) — same MongoDB
 // namespaced pattern as lib/auto-call.js, same native menu as
 // plugins/bconnect.js.
@@ -76,7 +76,8 @@ async function uploadBufferToDnuz(buffer, mime, name, ctx) {
     return presign.url;
 }
 
-const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+// Batch 30: the footer lives in lib/call-menus.js (one place) and is
+// reused here — `ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ`, exactly once per message.
 const clean = (n) => String(n || '').replace(/[^0-9]/g, '');
 const isUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
 const VALID_MODES = ['both', 'audio', 'video', 'reject', 'ignore'];
@@ -149,7 +150,7 @@ async function sendMenu(ctx, { body, rows, buttonText }) {
     try {
         const lines = rows.map((r, i) => `${i + 1}. ${r.label}${r.description ? ' — ' + r.description : ''}`);
         await ctx.sock.sendMessage(ctx.jid, {
-            text: `${body}\n\n${lines.join('\n')}\n\nReply with \`${prefix}noanswer <number>\` to pick one.`,
+            text: `${body}\n\n${lines.join('\n')}\n\nReply with \`${prefix}noanswer <number>\` to pick one.\n\n${FOOTER}`,
         }, { quoted: ctx.m });
         return true;
     } catch {
@@ -173,14 +174,14 @@ const callStatus = {
         const active = adapter.getActiveCalls().length;
         const ringing = adapter.getRinging().length;
         return reply(
-            `📞 *Call Status*\n\n` +
-            `Auto Call: ${state?.callOn ? '🟢 ON' : '🔴 OFF'}\n` +
-            `Mode: *${s.callMode}* | Res: *${s.resolution}*\n` +
-            `Loop Media: *${s.loopMedia ? 'ON' : 'OFF'}*\n` +
-            `Answer Delay: *${s.answerDelaySec}s*\n` +
-            `Auto Record: *${s.autoRecord ? 'ON' : 'OFF'}* (${s.recordSendTo})\n` +
-            `Active: ${active} | Ringing: ${ringing}\n` +
-            `Blocked: ${s.blocklist.length} number(s)\n\n${FOOTER}`
+            `╭━━━〔 📞 CALL STATUS 〕━━━╮\n\n` +
+            `*Auto Call:* ${state?.callOn ? '🟢 `ON`' : '🔴 `OFF`'}\n` +
+            `*Mode:* \`${s.callMode}\` | *Res:* \`${s.resolution}\`\n` +
+            `*Loop Media:* \`${s.loopMedia ? 'ON' : 'OFF'}\`\n` +
+            `*Answer Delay:* \`${s.answerDelaySec}s\`\n` +
+            `*Auto Record:* \`${s.autoRecord ? 'ON' : 'OFF'}\` (\`${s.recordSendTo}\`)\n` +
+            `*Active:* \`${active}\` | *Ringing:* \`${ringing}\`\n` +
+            `*Blocked:* \`${s.blocklist.length} numbers\`\n\n${FOOTER}`
         );
     },
 };
@@ -201,20 +202,21 @@ const callMode = {
         if (!VALID_MODES.includes(mode)) {
             const s = adapter.getSettings();
             const body =
-                `📞 *Call Mode*\n\nCurrent: *${s.callMode}*\n\n` +
-                `Modes: ${VALID_MODES.map((m) => `\`${m}\``).join(' ')}\n` +
-                `• both — answer audio & video calls\n` +
-                `• audio — answer voice calls only\n` +
-                `• video — answer video calls only\n` +
-                `• reject — auto-reject incoming calls\n` +
-                `• ignore — leave incoming calls ringing\n\n` +
-                `Usage: \`${prefix}call-mode <mode>\`\n\n${FOOTER}`;
+                `╭━━━〔 📞 CALL MODE 〕━━━╮\n\n` +
+                `*Current:* \`${s.callMode}\`\n\n` +
+                `*Modes:* ${VALID_MODES.map((m) => `\`${m}\``).join(' ')}\n` +
+                `\`both\` — _answer audio & video calls_\n` +
+                `\`audio\` — _answer voice calls only_\n` +
+                `\`video\` — _answer video calls only_\n` +
+                `\`reject\` — _auto-reject incoming calls_\n` +
+                `\`ignore\` — _leave incoming calls ringing_\n\n` +
+                `_Usage: \`${prefix}call-mode <mode>\`_\n\n${FOOTER}`;
             // Numbered menu (base's `.call-mode` no-arg options); the
             // body already ends with the footer, so none is appended.
             return sendNumberedMenu(sock, jid, { body, footer: '', sections: callModeSections(prefix), quoted: m });
         }
         adapter.configure({ callMode: mode });
-        return reply(`✅ Call mode set to \`${mode}\`\n\n${FOOTER}`);
+        return reply(`✅ *Call mode:* \`${mode}\`\n\n${FOOTER}`);
     },
 };
 
@@ -233,10 +235,10 @@ const callRes = {
         const res = String(args[0] || '').toLowerCase();
         if (!VALID_RES.includes(res)) {
             const s = adapter.getSettings();
-            return reply(`Usage: \`${prefix}call-res <${VALID_RES.join('|')}>\`\nCurrent: *${s.resolution}*`);
+            return reply(`Usage: \`${prefix}call-res <${VALID_RES.join('|')}>\`\n*Current:* \`${s.resolution}\``);
         }
         adapter.configure({ resolution: res });
-        return reply(`🎥 Default video resolution set to *${res}*\n\n${FOOTER}`);
+        return reply(`🎥 *Default video resolution:* \`${res}\`\n\n${FOOTER}`);
     },
 };
 
@@ -255,10 +257,10 @@ const callLoop = {
         const sub = String(args[0] || '').toLowerCase();
         if (!['on', 'off'].includes(sub)) {
             const s = adapter.getSettings();
-            return reply(`Usage: \`${prefix}call-loop <on|off>\`\nCurrent: *${s.loopMedia ? 'ON' : 'OFF'}*`);
+            return reply(`Usage: \`${prefix}call-loop <on|off>\`\n*Current:* \`${s.loopMedia ? 'ON' : 'OFF'}\``);
         }
         const s = adapter.configure({ loopMedia: sub === 'on' });
-        return reply(`🔁 Loop media: *${s.loopMedia ? 'ON' : 'OFF'}*\n\n${FOOTER}`);
+        return reply(`🔁 *Loop media:* \`${s.loopMedia ? 'ON' : 'OFF'}\`\n\n${FOOTER}`);
     },
 };
 
@@ -277,10 +279,10 @@ const callDelay = {
         const sec = Number(args[0]);
         if (Number.isNaN(sec) || sec < 0 || sec > 30) {
             const s = adapter.getSettings();
-            return reply(`Usage: \`${prefix}call-delay <0-30>\`\nCurrent: *${s.answerDelaySec}s*`);
+            return reply(`Usage: \`${prefix}call-delay <0-30>\`\n*Current:* \`${s.answerDelaySec}s\``);
         }
         const s = adapter.configure({ answerDelaySec: Math.round(sec) });
-        return reply(`⏳ Auto-answer delay set to *${s.answerDelaySec}s*\n\n${FOOTER}`);
+        return reply(`⏳ *Auto-answer delay:* \`${s.answerDelaySec}s\`\n\n${FOOTER}`);
     },
 };
 
@@ -304,7 +306,7 @@ const setAudio = {
             return reply(`⚠️ Preload failed, URL not saved: ${e.message}\n\n${FOOTER}`);
         }
         adapter.configure({ audioUrl: args[0] });
-        return reply(`✅ Default audio updated & cached!\n🔗 ${args[0]}\n\n${FOOTER}`);
+        return reply(`✅ *Default audio updated & cached!*\n🔗 ${args[0]}\n\n${FOOTER}`);
     },
 };
 
@@ -328,7 +330,7 @@ const setVideo = {
             return reply(`⚠️ Preload failed, URL not saved: ${e.message}\n\n${FOOTER}`);
         }
         adapter.configure({ videoUrl: args[0] });
-        return reply(`✅ Default video updated & cached!\n🔗 ${args[0]}\n\n${FOOTER}`);
+        return reply(`✅ *Default video updated & cached!*\n🔗 ${args[0]}\n\n${FOOTER}`);
     },
 };
 
@@ -362,11 +364,11 @@ const setDefault = {
                 return reply(`⚠️ Preload failed, URL not saved: ${e.message}\n\n${FOOTER}`);
             }
             adapter.configure({ [sub === 'audio' ? 'audioUrl' : 'videoUrl']: url });
-            return reply(`✅ Default ${sub} updated & cached!\n🔗 ${url}\n\n${FOOTER}`);
+            return reply(`✅ *Default ${sub} updated & cached!*\n🔗 ${url}\n\n${FOOTER}`);
         }
         if (sub) return reply(
-            `Usage: \`${prefix}set-default audio|video <https://...>\`\n` +
-            `Or reply to audio / video and send \`${prefix}set-default\`\n\n${FOOTER}`
+            `_Usage: \`${prefix}set-default audio|video <https://...>\`_\n` +
+            `_Or reply to audio / video and send \`${prefix}set-default\`_\n\n${FOOTER}`
         );
 
         // Reply form: bare .set-default on a replied (or own) audio /
@@ -385,11 +387,12 @@ const setDefault = {
             }
             const s = adapter.getSettings();
             return reply(
-                `💾 *Default Call Media*\n\n` +
-                `*Audio:* ${s.audioUrl || '(not set)'}\n\n` +
-                `*Video:* ${s.videoUrl || '(not set)'}\n\n` +
+                `╭━━━〔 💾 DEFAULT CALL MEDIA 〕━━━╮\n\n` +
+                `_Default Call Media for this session._\n\n` +
+                `*Audio:* ${s.audioUrl || '`(not set)`'}\n\n` +
+                `*Video:* ${s.videoUrl || '`(not set)`'}\n\n` +
                 `*Set it:*\n` +
-                `▫️ Reply to audio / video and send \`${prefix}set-default\`\n` +
+                `▫️ _Reply to audio / video and send_ \`${prefix}set-default\`\n` +
                 `▫️ \`${prefix}set-default audio <url>\`\n` +
                 `▫️ \`${prefix}set-default video <url>\`\n\n${FOOTER}`
             );
@@ -433,7 +436,7 @@ const setDefault = {
         }
         adapter.configure({ [kind === 'audio' ? 'audioUrl' : 'videoUrl']: url });
         return reply(
-            `✅ Default ${kind} updated & cached!\n🔗 ${url}\n` +
+            `✅ *Default ${kind} updated & cached!*\n🔗 ${url}\n` +
             (local
                 ? `\n_⚠️ Upload failed, saved locally for this bot runtime — re-set it after a restart or a new push._\n\n${FOOTER}`
                 : `\n_Link expires in 7 days — re-set it after that, or use \`${prefix}set-${kind} <url>\` with a permanent link._\n\n${FOOTER}`)
@@ -456,15 +459,15 @@ const callMedia = {
         const s = adapter.getSettings();
         const cache = adapter.getMediaCacheStatus();
         const cacheLines = cache.map((c) => {
-            if (!c.url) return `• ${c.kind}: (not set)`;
-            return `• ${c.kind}: ${c.cached ? `✅ cached (${(c.sizeBytes / 1024).toFixed(0)} KB on disk)` : '⬇️ downloads at dial time'}`;
+            if (!c.url) return `• \`${c.kind}\` — \`(not set)\``;
+            return `• \`${c.kind}\` — ${c.cached ? `✅ \`cached (${(c.sizeBytes / 1024).toFixed(0)} KB on disk)\`` : '⬇️ `downloads at dial time`'}`;
         }).join('\n');
         return reply(
-            `🎵 *Call Media*\n\n` +
-            `*Audio:* ${s.audioUrl || '(not set)'}\n\n` +
-            `*Video:* ${s.videoUrl || '(not set)'}\n\n` +
+            `╭━━━〔 🎵 CALL MEDIA 〕━━━╮\n\n` +
+            `*Audio:* ${s.audioUrl || '`(not set)`'}\n\n` +
+            `*Video:* ${s.videoUrl || '`(not set)`'}\n\n` +
             `*Cache:*\n${cacheLines}\n\n` +
-            `🔁 Loop: *${s.loopMedia ? 'ON' : 'OFF'}* | 🎥 Res: *${s.resolution}*\n\n${FOOTER}`
+            `*Loop:* \`${s.loopMedia ? 'ON' : 'OFF'}\` | *Res:* \`${s.resolution}\`\n\n${FOOTER}`
         );
     },
 };
@@ -485,7 +488,7 @@ const callBlock = {
         const num = clean(target);
         if (!num) return reply(`Usage: \`${prefix}call-block <number>\` (or reply/mention)`);
         adapter.block(num);
-        return reply(`🚫 Blocked \`${num}\` from calling.\n\n${FOOTER}`);
+        return reply(`🚫 *Blocked:* \`${num}\`\n_Calls from this number are auto-rejected._\n\n${FOOTER}`);
     },
 };
 
@@ -505,7 +508,7 @@ const callUnblock = {
         const num = clean(target);
         if (!num) return reply(`Usage: \`${prefix}call-unblock <number>\``);
         adapter.unblock(num);
-        return reply(`✅ Unblocked \`${num}\`.\n\n${FOOTER}`);
+        return reply(`✅ *Unblocked:* \`${num}\`\n\n${FOOTER}`);
     },
 };
 
@@ -523,7 +526,8 @@ const callBlocklist = {
         if (!adapter) return;
         const list = adapter.getBlocklist();
         return reply(
-            `🚫 *Blocked Numbers (${list.length})*\n\n` +
+            `╭━━━〔 🚫 BLOCKED NUMBERS 〕━━━╮\n\n` +
+            `*Total:* \`${list.length}\`\n\n` +
             (list.length ? list.map((n, i) => `${i + 1}. \`${n}\``).join('\n') : '_No blocked numbers._') +
             `\n\n${FOOTER}`
         );
@@ -577,8 +581,8 @@ const noAnswer = {
             if (!res.ok) return reply(`Usage: \`${prefix}noanswer <number> on|off\`\n\n${FOOTER}`);
             const warn = res.verified ? '' : '\n\n⚠️ *Save not verified* — applies to this run, but a restart may restore the old list. Run it again.';
             return reply(action === 'off'
-                ? `📵 Auto-answer OFF for \`+${num}\` — calls from this number will ring unanswered.${warn}\n\n${FOOTER}`
-                : `✅ Auto-answer ON for \`+${num}\` — calls from this number will be answered again.${warn}\n\n${FOOTER}`);
+                ? `📵 *Auto-answer:* \`OFF\` for \`+${num}\`\n_Calls from this number will ring unanswered._${warn}\n\n${FOOTER}`
+                : `✅ *Auto-answer:* \`ON\` for \`+${num}\`\n_Calls from this number will be answered again._${warn}\n\n${FOOTER}`);
         }
 
         // .noanswer <number> — ON/OFF buttons for that number.
@@ -588,11 +592,13 @@ const noAnswer = {
             }
             const off = isNoAnswerNumber(num);
             const body = [
-                `📵 *Auto-Answer — +${num}*`,
+                '╭━━━〔 📵 AUTO-ANSWER 〕━━━╮',
                 '',
-                `Current: *${off ? 'OFF — calls ring unanswered' : 'ON — calls are auto-answered'}*`,
+                `*Number:* \`+${num}\``,
+                `*Current:* \`${off ? 'OFF' : 'ON'}\``,
+                off ? '_Calls ring unanswered._' : '_Calls are auto-answered._',
                 '',
-                'Pick ON or OFF below.',
+                '_Pick ON or OFF below._',
             ].join('\n');
             const rows = [
                 { label: '✅ ON', description: 'Auto-answer this number', id: `${prefix}noanswer ${num} on` },
@@ -607,15 +613,17 @@ const noAnswer = {
         const list = await loadNoAnswerList(sessionKey);
         if (!list.length) {
             return reply(
-                `📵 *No-Answer List (0)*\n\n` +
+                `╭━━━〔 📵 NO-ANSWER LIST 〕━━━╮\n\n` +
+                `*Total:* \`0\`\n\n` +
                 '_No numbers with auto-answer off._\n\n' +
-                `Usage: \`${prefix}noanswer <number>\` — pick ON/OFF for that number, or \`${prefix}noanswer <number> off\` to turn it off directly.\n\n${FOOTER}`
+                `_Usage: \`${prefix}noanswer <number>\` — pick ON/OFF for that number, or \`${prefix}noanswer <number> off\` to turn it off directly._\n\n${FOOTER}`
             );
         }
         const body = [
-            '📵 *Auto-Answer OFF — Numbers*',
+            '╭━━━〔 📵 AUTO-ANSWER OFF 〕━━━╮',
             '',
-            'These numbers ring unanswered on this session. Tap one to turn auto-answer back ON.',
+            `*Total:* \`${list.length}\``,
+            '_These numbers ring unanswered on this session. Tap one to turn auto-answer back ON._',
             '',
             ...list.map((n) => `• \`+${n}\` — *OFF*`),
         ].join('\n');
@@ -643,13 +651,13 @@ const callStats = {
         const stats = await adapter.getStats();
         const t = stats.totals;
         return reply(
-            `📊 *Call Statistics*\n\n` +
+            `╭━━━〔 📊 CALL STATISTICS 〕━━━╮\n\n` +
             (t
-                ? `📞 Total logged: *${t.total}*\n📥 Incoming: *${t.incoming}* | 📤 Outgoing: *${t.outgoing}*\n🎙️ Audio: *${t.audio}* | 🎥 Video: *${t.video}*\n🚫 Rejected: *${t.rejected}*\n`
-                : `📞 Total logged: *${stats.total}* (this session)\n📥 Incoming: *${stats.incoming}* | 📤 Outgoing: *${stats.outgoing}*\n🎙️ Audio: *${stats.audio}* | 🎥 Video: *${stats.video}*\n🚫 Rejected: *${stats.rejected}*\n`) +
-            `⚡ This session: *${stats.total}* calls (${stats.totalDurationSec}s)\n` +
-            `📡 Active now: *${stats.activeCalls}* | Blocked: *${stats.blocklistCount}*\n` +
-            `🗄️ DB: ${state?.dbConnected ? 'connected' : 'offline (session stats only)'}\n\n${FOOTER}`
+                ? `📞 *Total logged:* \`${t.total}\`\n📥 *Incoming:* \`${t.incoming}\` | 📤 *Outgoing:* \`${t.outgoing}\`\n🎙️ *Audio:* \`${t.audio}\` | 🎥 *Video:* \`${t.video}\`\n🚫 *Rejected:* \`${t.rejected}\`\n`
+                : `📞 *Total logged:* \`${stats.total}\` _(this session)_\n📥 *Incoming:* \`${stats.incoming}\` | 📤 *Outgoing:* \`${stats.outgoing}\`\n🎙️ *Audio:* \`${stats.audio}\` | 🎥 *Video:* \`${stats.video}\`\n🚫 *Rejected:* \`${stats.rejected}\`\n`) +
+            `⚡ *This session:* \`${stats.total}\` calls (\`${stats.totalDurationSec}s\`)\n` +
+            `📡 *Active now:* \`${stats.activeCalls}\` | *Blocked:* \`${stats.blocklistCount}\`\n` +
+            `🗄️ *DB:* \`${state?.dbConnected ? 'connected' : 'offline (session stats only)'}\`\n\n${FOOTER}`
         );
     },
 };
@@ -673,9 +681,9 @@ const callLog = {
             const icon = l.direction === 'outgoing' ? '📤' : '📥';
             const type = l.isVideo ? '🎥' : '🎙️';
             const num = clean(l.peerJid) || l.peerJid;
-            return `${i + 1}. ${icon}${type} \`${num}\` — ${l.status} (${l.durationSec || 0}s)`;
+            return `${i + 1}. ${icon}${type} \`${num}\` — *${l.status}* (\`${l.durationSec || 0}s\`)`;
         });
-        return reply(`🧾 *Recent Calls (${logs.length})*\n\n${lines.join('\n')}\n\n${FOOTER}`);
+        return reply(`╭━━━〔 🧾 RECENT CALLS 〕━━━╮\n\n*Total:* \`${logs.length}\`\n\n${lines.join('\n')}\n\n${FOOTER}`);
     },
 };
 
@@ -690,45 +698,45 @@ const callList = {
         const { prefix, reply, isOwner, sock, jid, m } = ctx;
         if (!isOwner) return reply('🔒 Owner only.');
         const body =
-            `📋 *All Call Commands*\n\n` +
+            `╭━━━〔 📋 ALL CALL COMMANDS 〕━━━╮\n\n` +
             `*Outbound Voice & Video*\n` +
-            `*${prefix}vcall <number>* — Place a video call\n` +
-            `*${prefix}acall <number>* — Place a voice call\n` +
-            `*${prefix}vcall-play <num> <url>* — Voice call with custom audio URL\n` +
-            `*${prefix}vidcall-play <num> <url>* — Video call with custom video URL\n` +
-            `*${prefix}call-many <n1,n2,...> [url]* — Dial multiple numbers at once\n` +
-            `*${prefix}call-link [audio|video]* — Create a WhatsApp call link\n` +
-            `*${prefix}gcall <url>* — Call group members (multi-dial, in a group)\n\n` +
+            `\`${prefix}vcall <number>\` — _Place a video call_\n` +
+            `\`${prefix}acall <number>\` — _Place a voice call_\n` +
+            `\`${prefix}vcall-play <num> <url>\` — _Voice call with custom audio URL_\n` +
+            `\`${prefix}vidcall-play <num> <url>\` — _Video call with custom video URL_\n` +
+            `\`${prefix}call-many <n1,n2,...> [url]\` — _Dial multiple numbers at once_\n` +
+            `\`${prefix}call-link [audio|video]\` — _Create a WhatsApp call link_\n` +
+            `\`${prefix}gcall <url>\` — _Call group members (multi-dial, in a group)_\n\n` +
             `*Active Call Controls*\n` +
-            `*${prefix}calls* — List active & ringing calls\n` +
-            `*${prefix}accept [id]* / *${prefix}reject-call [id]* — Answer or decline\n` +
-            `*${prefix}hangup [id|all]* — End one, latest, or all calls\n` +
-            `*${prefix}call-mute [id]* / *${prefix}call-unmute [id]* — Toggle mic\n` +
-            `*${prefix}silent [id] [on|off]* — Silence/resume call audio & video\n` +
-            `*${prefix}upgrade-video [id]* — Re-send the video upgrade (peer sees no video)\n` +
-            `*${prefix}share-screen [id] <on|off>* — Toggle screen share flag\n` +
-            `*${prefix}play-audio [id] <url>* — Swap audio in active call\n` +
-            `*${prefix}play-video [id] <url>* — Swap video in active call\n` +
-            `*${prefix}raise-hand [id] <on|off>* — Raise/lower hand\n` +
-            `*${prefix}react-call [id] <emoji>* — Send in-call emoji reaction\n\n` +
+            `\`${prefix}calls\` — _List active & ringing calls_\n` +
+            `\`${prefix}accept [id]\` / \`${prefix}reject-call [id]\` — _Answer or decline_\n` +
+            `\`${prefix}hangup [id|all]\` — _End one, latest, or all calls_\n` +
+            `\`${prefix}call-mute [id]\` / \`${prefix}call-unmute [id]\` — _Toggle mic_\n` +
+            `\`${prefix}silent [id] [on|off]\` — _Silence/resume call audio & video_\n` +
+            `\`${prefix}upgrade-video [id]\` — _Re-send the video upgrade (peer sees no video)_\n` +
+            `\`${prefix}share-screen [id] <on|off>\` — _Toggle screen share flag_\n` +
+            `\`${prefix}play-audio [id] <url>\` — _Swap audio in active call_\n` +
+            `\`${prefix}play-video [id] <url>\` — _Swap video in active call_\n` +
+            `\`${prefix}raise-hand [id] <on|off>\` — _Raise/lower hand_\n` +
+            `\`${prefix}react-call [id] <emoji>\` — _Send in-call emoji reaction_\n\n` +
             `*Recording & Settings*\n` +
-            `*${prefix}record [id]* / *${prefix}stoprec [id]* — Manual record & send\n` +
-            `*${prefix}autorec <on|off>* — Auto-record calls\n` +
-            `*${prefix}rec-to <owner|chat>* — Where recordings are sent\n` +
-            `*${prefix}recs [limit]* — List saved recordings\n` +
-            `*${prefix}call [on|off]* — Toggle auto-answer\n` +
-            `*${prefix}call-mode <both|audio|video|reject|ignore>*\n` +
-            `*${prefix}call-res <240p|360p|480p|720p|1080p>*\n` +
-            `*${prefix}call-loop <on|off>* — Loop playback\n` +
-            `*${prefix}call-delay <0-30>* — Delay before auto-answer\n\n` +
+            `\`${prefix}record [id]\` / \`${prefix}stoprec [id]\` — _Manual record & send_\n` +
+            `\`${prefix}autorec <on|off>\` — _Auto-record calls_\n` +
+            `\`${prefix}rec-to <owner|chat>\` — _Where recordings are sent_\n` +
+            `\`${prefix}recs [limit]\` — _List saved recordings_\n` +
+            `\`${prefix}call [on|off]\` — _Toggle auto-answer_\n` +
+            `\`${prefix}call-mode <both|audio|video|reject|ignore>\`\n` +
+            `\`${prefix}call-res <240p|360p|480p|720p|1080p>\`\n` +
+            `\`${prefix}call-loop <on|off>\` — _Loop playback_\n` +
+            `\`${prefix}call-delay <0-30>\` — _Delay before auto-answer_\n\n` +
             `*Media, Stats & Blocklist*\n` +
-            `*${prefix}set-audio <url>* / *${prefix}set-video <url>*\n` +
-            `*${prefix}set-default* — Set the default call media (reply to audio/video, or audio|video <url>)\n` +
-            `*${prefix}call-media* — Current media URLs\n` +
-            `*${prefix}call-stats* / *${prefix}call-log [limit]*\n` +
-            `*${prefix}call-block <num>* / *${prefix}call-unblock <num>* / *${prefix}call-blocklist*\n` +
-            `*${prefix}call-status* — VoIP status\n` +
-            `*${prefix}c-ping* — Processing speed & uptime\n\n${FOOTER}`;
+            `\`${prefix}set-audio <url>\` / \`${prefix}set-video <url>\`\n` +
+            `\`${prefix}set-default\` — _Set the default call media (reply to audio/video, or audio|video <url>)_\n` +
+            `\`${prefix}call-media\` — _Current media URLs_\n` +
+            `\`${prefix}call-stats\` / \`${prefix}call-log [limit]\`\n` +
+            `\`${prefix}call-block <num>\` / \`${prefix}call-unblock <num>\` / \`${prefix}call-blocklist\`\n` +
+            `\`${prefix}call-status\` — _VoIP status_\n` +
+            `\`${prefix}c-ping\` — _Processing speed & uptime_\n\n${FOOTER}`;
         // Numbered menu (base's `.call-list` 3 options); the body already
         // ends with the footer, so none is appended.
         return sendNumberedMenu(sock, jid, { body, footer: '', options: callListOptions(prefix), quoted: m });
@@ -751,62 +759,62 @@ const callHelp = {
         const active = adapter.getActiveCalls().length;
         const ringing = adapter.getRinging().length;
         const body =
-            `📞 *Zero MD Calls*\n\n` +
+            `╭━━━〔 📞 CALL MENU 〕━━━╮\n\n` +
             `*Status*\n` +
-            `Auto Call: ${state?.callOn ? '🟢 ON' : '🔴 OFF'}\n` +
-            `Mode: \`${s.callMode}\` | Res: \`${s.resolution}\`\n` +
-            `Loop: ${s.loopMedia ? 'ON' : 'OFF'} | Delay: ${s.answerDelaySec}s\n` +
-            `Auto Rec: ${s.autoRecord ? '🔴 ON' : 'OFF'} (${s.recordSendTo})\n` +
-            `Engine: \`@dnuzi/baileys\` VoIP\n` +
-            `Active: ${active} | Ringing: ${ringing}\n\n` +
+            `*Auto Call:* ${state?.callOn ? '🟢 `ON`' : '🔴 `OFF`'}\n` +
+            `*Mode:* \`${s.callMode}\` | *Res:* \`${s.resolution}\`\n` +
+            `*Loop:* \`${s.loopMedia ? 'ON' : 'OFF'}\` | *Delay:* \`${s.answerDelaySec}s\`\n` +
+            `*Auto Rec:* \`${s.autoRecord ? 'ON' : 'OFF'}\` (\`${s.recordSendTo}\`)\n` +
+            `*Engine:* \`@dnuzi/baileys\`\n` +
+            `*Active:* \`${active}\` | *Ringing:* \`${ringing}\`\n\n` +
             `*Voice & Video Calls*\n` +
-            `${prefix}vcall <num> — video call\n` +
-            `${prefix}acall <num> — voice call\n` +
-            `${prefix}vcall-play <num> <url> — voice call with custom audio\n` +
-            `${prefix}vidcall-play <num> <url> — video call with custom video\n` +
-            `${prefix}call-many <n1,n2,...> [url] — dial several numbers at once\n` +
-            `${prefix}call-link [audio|video] — create a WhatsApp call link\n` +
-            `${prefix}gcall <url> — call group members (multi-dial, in a group)\n\n` +
+            `\`${prefix}vcall <num>\` — _video call_\n` +
+            `\`${prefix}acall <num>\` — _voice call_\n` +
+            `\`${prefix}vcall-play <num> <url>\` — _voice call with custom audio_\n` +
+            `\`${prefix}vidcall-play <num> <url>\` — _video call with custom video_\n` +
+            `\`${prefix}call-many <n1,n2,...> [url]\` — _dial several numbers at once_\n` +
+            `\`${prefix}call-link [audio|video]\` — _create a WhatsApp call link_\n` +
+            `\`${prefix}gcall <url>\` — _call group members (multi-dial, in a group)_\n\n` +
             `*Active Call Controls*\n` +
-            `${prefix}calls — list active & ringing calls\n` +
-            `${prefix}accept [id] — answer a ringing call\n` +
-            `${prefix}reject-call [id] — decline a ringing call\n` +
-            `${prefix}hangup [id|all] — end one, latest, or all calls\n` +
-            `${prefix}call-mute [id] — mute the mic in a call\n` +
-            `${prefix}call-unmute [id] — unmute the mic in a call\n` +
-            `${prefix}silent [id] <on|off> — silence / resume call audio & video\n` +
-            `${prefix}upgrade-video [id] — re-send the video upgrade on a live call\n` +
-            `${prefix}share-screen [id] <on|off> — toggle screen share flag\n` +
-            `${prefix}play-audio [id] <url> — swap audio in an active call\n` +
-            `${prefix}play-video [id] <url> — swap video in an active call\n` +
-            `${prefix}raise-hand [id] <on|off> — raise / lower hand\n` +
-            `${prefix}react-call [id] <emoji> — send an in-call emoji reaction\n\n` +
+            `\`${prefix}calls\` — _list active & ringing calls_\n` +
+            `\`${prefix}accept [id]\` — _answer a ringing call_\n` +
+            `\`${prefix}reject-call [id]\` — _decline a ringing call_\n` +
+            `\`${prefix}hangup [id|all]\` — _end one, latest, or all calls_\n` +
+            `\`${prefix}call-mute [id]\` — _mute the mic in a call_\n` +
+            `\`${prefix}call-unmute [id]\` — _unmute the mic in a call_\n` +
+            `\`${prefix}silent [id] <on|off>\` — _silence / resume call audio & video_\n` +
+            `\`${prefix}upgrade-video [id]\` — _re-send the video upgrade on a live call_\n` +
+            `\`${prefix}share-screen [id] <on|off>\` — _toggle screen share flag_\n` +
+            `\`${prefix}play-audio [id] <url>\` — _swap audio in an active call_\n` +
+            `\`${prefix}play-video [id] <url>\` — _swap video in an active call_\n` +
+            `\`${prefix}raise-hand [id] <on|off>\` — _raise / lower hand_\n` +
+            `\`${prefix}react-call [id] <emoji>\` — _send an in-call emoji reaction_\n\n` +
             `*Auto Call*\n` +
-            `${prefix}call <on|off> — auto-answer incoming calls\n` +
-            `${prefix}call-status — VoIP status\n` +
-            `${prefix}call-list — all call commands\n\n` +
+            `\`${prefix}call <on|off>\` — _auto-answer incoming calls_\n` +
+            `\`${prefix}call-status\` — _VoIP status_\n` +
+            `\`${prefix}call-list\` — _all call commands_\n\n` +
             `*Modes*\n` +
-            `${prefix}call-mode <both|audio|video|reject|ignore> — how incoming calls are handled\n` +
-            `${prefix}call-res <240p|360p|480p|720p|1080p> — default video resolution\n` +
-            `${prefix}call-loop <on|off> — loop media playback\n` +
-            `${prefix}call-delay <0-30> — delay before auto-answer (seconds)\n\n` +
+            `\`${prefix}call-mode <both|audio|video|reject|ignore>\` — _how incoming calls are handled_\n` +
+            `\`${prefix}call-res <240p|360p|480p|720p|1080p>\` — _default video resolution_\n` +
+            `\`${prefix}call-loop <on|off>\` — _loop media playback_\n` +
+            `\`${prefix}call-delay <0-30>\` — _delay before auto-answer (seconds)_\n\n` +
             `*Media & Recording*\n` +
-            `${prefix}set-audio <url> — set & preload the default audio\n` +
-            `${prefix}set-video <url> — set & preload the default video\n` +
-            `${prefix}set-default — set the default call media (reply to audio/video, or audio|video <url>)\n` +
-            `${prefix}call-media — current media URLs\n` +
-            `${prefix}record [id] — manually record a call\n` +
-            `${prefix}stoprec [id] — stop recording & send it\n` +
-            `${prefix}autorec <on|off> — auto-record calls\n` +
-            `${prefix}rec-to <owner|chat> — where recordings are sent\n` +
-            `${prefix}recs [limit] — list saved recordings\n\n` +
+            `\`${prefix}set-audio <url>\` — _set & preload the default audio_\n` +
+            `\`${prefix}set-video <url>\` — _set & preload the default video_\n` +
+            `\`${prefix}set-default\` — _set the default call media (reply to audio/video, or audio|video <url>)_\n` +
+            `\`${prefix}call-media\` — _current media URLs_\n` +
+            `\`${prefix}record [id]\` — _manually record a call_\n` +
+            `\`${prefix}stoprec [id]\` — _stop recording & send it_\n` +
+            `\`${prefix}autorec <on|off>\` — _auto-record calls_\n` +
+            `\`${prefix}rec-to <owner|chat>\` — _where recordings are sent_\n` +
+            `\`${prefix}recs [limit]\` — _list saved recordings_\n\n` +
             `*Logs & Blocking*\n` +
-            `${prefix}call-stats — call statistics\n` +
-            `${prefix}call-log [limit] — recent calls\n` +
-            `${prefix}call-block <num> — block a caller (auto-reject)\n` +
-            `${prefix}call-unblock <num> — unblock a caller\n` +
-            `${prefix}call-blocklist — blocked numbers\n` +
-            `${prefix}c-ping — processing speed & uptime\n\n${FOOTER}`;
+            `\`${prefix}call-stats\` — _call statistics_\n` +
+            `\`${prefix}call-log [limit]\` — _recent calls_\n` +
+            `\`${prefix}call-block <num>\` — _block a caller (auto-reject)_\n` +
+            `\`${prefix}call-unblock <num>\` — _unblock a caller_\n` +
+            `\`${prefix}call-blocklist\` — _blocked numbers_\n` +
+            `\`${prefix}c-ping\` — _processing speed & uptime_\n\n${FOOTER}`;
         // Numbered menu (base's `.call-menu` 20 options, 4 sections);
         // the body already ends with the footer, so none is appended.
         return sendNumberedMenu(sock, jid, { body, footer: '', sections: callHelpSections(prefix), quoted: m });

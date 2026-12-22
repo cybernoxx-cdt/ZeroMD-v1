@@ -60,7 +60,7 @@ export default {
     texts: {
         fail: '⚠️ Call media playback failed. Check the media URL and FFmpeg/ffprobe logs.',
         ownerOnly: '🔒 Owner only.',
-        footer: '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
+        footer: 'ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ',
     },
 
     // NOTE (Dnuz migration): the old `voip:` block (logLevel,
