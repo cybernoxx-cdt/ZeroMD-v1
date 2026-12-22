@@ -13,7 +13,7 @@
 //   .silent [id] [on|off] — silence / resume call audio & video
 //   .upgrade-video [id] — re-assert video on a live call: upgrade an
 //     audio call to video, or re-send the video upgrade when the peer
-//     hears audio but sees no video on a .vcall (batch 20 fix)
+//     hears audio but sees no video on a .videocall (batch 20 fix)
 //   .share-screen [id] <on|off> — toggle screen-share signaling
 //   .play-audio [id] <url> — load/swap audio into an active call
 //   .play-video [id] <url> — load/swap video into an active call
@@ -142,8 +142,10 @@ const hangup = {
         const adapter = needVoip(reply);
         if (!adapter) return;
         if (String(args[0] || '').toLowerCase() === 'all') {
+            const n = adapter.getActiveCalls().length;
+            if (!n) return reply(`ℹ️ No active calls to hang up.\n\n${FOOTER}`);
             await adapter.hangup();
-            return reply(`📴 Hung up all calls.\n\n${FOOTER}`);
+            return reply(`📴 Hung up ${n} call${n === 1 ? '' : 's'}.\n\n${FOOTER}`);
         }
         const callId = resolveCallId(adapter, args);
         if (!callId) return reply(`ℹ️ No active call found.\n\n${FOOTER}`);

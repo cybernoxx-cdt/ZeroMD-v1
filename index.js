@@ -4,6 +4,14 @@
 // ============================================================
 
 import * as B from '@dnuzi/baileys';
+import { patchAudioStickerProto } from '@dnuzi/baileys';
+// Audio stickers (v0.1.9+): patch the proto once at startup so sticker
+// messages can carry an embedded audioMessage (audioStickerMessage) —
+// needed both to send them (plugins/saudio.js, via sendStickerAudio) and
+// to parse incoming ones. Idempotent; safe to call again.
+// (Batch 21's .asticker plugin was cancelled Dec 21 — .saudio already does
+// this flow — and its file was removed; this patch stays for .saudio.)
+patchAudioStickerProto();
 import { findOwnerNumber } from './lib/owner-match.js';
 import { extractCommandText } from './lib/extract-command.js';
 import { sendConnectNotice } from './lib/connect-notice.js';
@@ -190,6 +198,7 @@ const MENU_TEXT = () => [
     '',
     '*📲 Outgoing calls · Owner*',
     `▫️ \`${prefix}vcall 94771234567\` — Video call`,
+    `▫️ \`${prefix}videocall 94771234567\` — Video call`,
     `▫️ \`${prefix}acall 94771234567\` — Audio call`,
     `▫️ \`${prefix}acall 9477...,9476...\` — Multiple calls`,
     '',
@@ -956,6 +965,10 @@ async function setupVoip(sock) {
         ffmpegPath: FFMPEG,
         ffprobePath: FFPROBE,
         debug: String(process.env.VOIP_DEBUG || '').toLowerCase() === 'debug',
+        // Batch 26: per-session VoIP settings keys (god-voip-md-N) so one
+        // session's .set-audio/.set-video/.set-default never overwrites
+        // another session's default in the shared settings collection.
+        sessionKey: SESSION_KEY,
         // Honour the configured call limit (CALL_LIMIT env, cap 50).
         maxConcurrentCalls: MAX_CONCURRENT_CALLS,
         callResolution: '480p',
@@ -1237,7 +1250,9 @@ async function handleDial(sock, m, jid, kind, rawArgs, reply) {
     // wait between dials. (Capacity is still guarded separately:
     // waitForVoipSlot refuses only while maxConcurrentCalls are live.)
     const label = kind === 'video' ? 'Video' : 'Audio';
-    const cmd = kind === 'video' ? 'vcall' : 'acall';
+    // .vcall is the VIDEO call (as before — batch 25 had flipped it to
+    // voice; reverted batch 26 at the user's word, Dec 22 ~11:52).
+    const cmd = kind === 'video' ? 'vcall' : 'videocall';
     const input = rawArgs.join(' ').trim();
     // Strip ALL media URLs FIRST, then parse numbers from the remainder:
     // a URL's digits (ports, paths, query strings) must never be mistaken
@@ -1489,10 +1504,12 @@ async function executeCommand(sock, m) {
     const extra = rawArgs[1];
 
     const isCall = name === 'call' && !extra && (arg === undefined || arg === 'on' || arg === 'off');
-    const isMenu = ['call-menu', 'callmenu'].includes(name) && arg === undefined;
     const isPing = (name === 'c-ping' || name === 'cping') && arg === undefined;
+    // .vcall = VIDEO call, .videocall/.vidcall = video call (as before —
+    // batch 25 flipped .vcall to voice per the base README; the user
+    // redirected Dec 22 ~11:52: ".vcall must stay VIDEO". Reverted batch 26).
     const isVcall = ['vcall', 'videocall', 'vidcall'].includes(name);
-    const isAcall = ['acall', 'voicecall'].includes(name);
+    const isAcall = ['voicecall', 'acall'].includes(name);
     const isMode = name === 'mode';
     const isSelf = name === 'self';
     const isPublic = name === 'public';
@@ -1641,7 +1658,7 @@ async function executeCommand(sock, m) {
     // so a dead button is visible in the run log instead of looking like
     // the user never tapped. Plain-text chatter stays unlogged; only
     // interactive responses are logged here.
-    const knownCommand = plugin || isCall || isMenu || isPing || isVcall || isAcall || isSelf || isPublic || isMode;
+    const knownCommand = plugin || isCall || isPing || isVcall || isAcall || isSelf || isPublic || isMode;
     if (!knownCommand) {
         const _c = unwrapMessage(m.message);
         const _kind = _c.buttonsResponseMessage ? 'buttons'
@@ -1678,7 +1695,7 @@ async function executeCommand(sock, m) {
     }
 
     const publicAllowed = BOT_MODE !== 'self'
-        && ((plugin && !plugin.ownerOnly) || isMenu || isPing || (isCall && arg !== 'on' && arg !== 'off'));
+        && ((plugin && !plugin.ownerOnly) || isPing || (isCall && arg !== 'on' && arg !== 'off'));
     const allowed = isOwner || publicAllowed;
     if (!allowed) return;
 
@@ -1748,27 +1765,6 @@ async function executeCommand(sock, m) {
             // handler has completed, so it cannot delay the user's command reply.
             // Plugins that opt out (e.g. .vv) never get a sticker reaction.
             if (!plugin?.noStickerReaction) setTimeout(() => { void sendCompleteReaction(sock, jid, m.key); }, 1200).unref?.();
-        }
-        return;
-    }
-
-    if (isMenu) {
-        await sendMenuMedia(sock, jid, m, MENU_TEXT());
-        // Smart random voice note — same shuffle-bag deck as .menu
-        // (plugins/menu.js). Brief pause first: card + voice note
-        // back-to-back can trip WhatsApp throttling.
-        await new Promise(r => setTimeout(r, 800));
-        try {
-            const audio = await getMenuVoiceAudio();
-            if (audio) {
-                await sock.sendMessage(jid, {
-                    audio,
-                    mimetype: 'audio/ogg; codecs=opus',
-                    ptt: true
-                }, { quoted: m });
-            }
-        } catch (error) {
-            console.error('[MENU VOICE] Optional voice note unavailable:', error?.message || error);
         }
         return;
     }

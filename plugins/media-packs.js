@@ -14,7 +14,9 @@ function unwrap(message) {
   return current;
 }
 
-function containsViewOnce(message, depth = 0) {
+// Batch 26: named exports so .set-default (plugins/call-settings.js)
+// reuses the same quoted-media download path instead of duplicating it.
+export function containsViewOnce(message, depth = 0) {
   if (!message || typeof message !== 'object' || depth > 8) return false;
   if (message.viewOnceMessage || message.viewOnceMessageV2 || message.viewOnceMessageV2Extension) return true;
   return Object.values(message).some(v => v && typeof v === 'object' && containsViewOnce(v, depth + 1));
@@ -30,7 +32,7 @@ function mediaFromMessage(message) {
   return null;
 }
 
-function findMedia(ctx) {
+export function findMedia(ctx) {
   const current = mediaFromMessage(ctx.m.message);
   if (current) return current;
 
@@ -67,7 +69,7 @@ async function readStream(stream) {
   }
 }
 
-async function downloadMedia(found) {
+export async function downloadMedia(found) {
   if (!found.node?.url && !found.node?.directPath) {
     throw new Error('The quoted media has no WhatsApp download path. Ask the sender to send it again as normal media.');
   }
