@@ -6,14 +6,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import ffprobeStatic from 'ffprobe-static';
-import { prepareWAMessageMedia, downloadContentFromMessage } from '@dnuzi/baileys';
+import ffmpegStaticPath from 'ffmpeg-static';
+import sharp from 'sharp';
+import { prepareWAMessageMedia, downloadContentFromMessage, isWebpBuffer, isAnimatedWebp, webpSize } from '@dnuzi/baileys';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const exec = promisify(execFile);
 const ffprobePath = ffprobeStatic?.path || ffprobeStatic;
 const MAX_SEC = 25, MAX_AUDIO_SEC = 25, SESSION_SEC = 60, MAX_BYTES = 80 * 1024 * 1024;
-const DEFAULT_PACK = 'ZeroMD';
-const STICKER_AUTHOR = 'Savendra Dampriya';
+// Default pack name (verbatim, user-supplied Dec 21 ~23:59). The sticker
+// detail reads just this one name — no publisher field is written at all.
+const DEFAULT_PACK = '𝐙ꫀ𝘳ꪮ ꪑ𝙳 🫪🤍';
 const sessions = globalThis.__godVoipSmartAudioStickerSessions ||= new Map();
 // Every input is center-cropped to a true 512x512 square sticker.
 // No blur, no transparent padding, and no aspect-ratio preservation:
@@ -62,7 +65,11 @@ function getMedia(ctx) {
     const quoted = findMedia(info.quotedMessage);
     return quoted ? { ...quoted, own: false, stanzaId: info.stanzaId } : null;
 }
-async function readMedia(content, kind) {
+async function readMedia(ctx, content, kind) {
+    // Test seam only — same pattern as .saudio: ctx.downloadMedia replaces
+    // the WhatsApp media download in tests (production always downloads
+    // from WhatsApp).
+    if (typeof ctx?.downloadMedia === 'function') return ctx.downloadMedia(content, kind);
     if (typeof downloadContentFromMessage !== 'function') throw new Error('Dnuz downloadContentFromMessage export is missing.');
     const stream = await downloadContentFromMessage(content, kind);
     const chunks = []; let total = 0;
@@ -76,10 +83,10 @@ async function readMedia(content, kind) {
     return data;
 }
 async function download(ctx, media) {
-    if (media.own) return readMedia(media.content, media.kind);
+    if (media.own) return readMedia(ctx, media.content, media.kind);
     const cached = ctx.getCachedMessage?.(media.stanzaId);
     const original = cached?.message ? findMedia(cached.message) : null;
-    try { return await readMedia(original?.content || media.content, original?.kind || media.kind); }
+    try { return await readMedia(ctx, original?.content || media.content, original?.kind || media.kind); }
     catch (e) { throw new Error('Quoted media download failed: ' + e.message + '. Resend the media while bot is online and retry.'); }
 }
 async function ffmpeg(buffer, inExt, outExt, args) {
@@ -89,7 +96,11 @@ async function ffmpeg(buffer, inExt, outExt, args) {
     const output = path.join(os.tmpdir(), 'godvoip_sa2_' + id + '_output.' + outExt);
     try {
         await fs.writeFile(input, buffer);
-        await exec('ffmpeg', ['-hide_banner','-loglevel','error','-y','-i',input,...args,output], { maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
+        // Use the bundled ffmpeg-static binary (pinned in package-lock),
+        // NOT the bare 'ffmpeg' from PATH: the host's ffmpeg version is
+        // uncontrolled (this VM ships ffmpeg 9.1, which removed -vsync),
+        // and the runner's image ffmpeg could change under us the same way.
+        await exec(ffmpegStaticPath, ['-hide_banner','-loglevel','error','-y','-i',input,...args,output], { maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
         const data = await fs.readFile(output);
         if (!data.length) throw new Error('FFmpeg output is empty.');
         return data;
@@ -136,7 +147,7 @@ function smartSquareFilter(fps, interpolate) {
         : `fps=${fps},`;
     return `[0:v]${motion}scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE}:(in_w-out_w)/2:(in_h-out_h)/2,setsar=1[out]`;
 }
-async function videoWebp(buffer) {
+export async function videoWebp(buffer) {
     const analysis = await analyzeVideo(buffer);
     const sourceDuration = Math.max(1, Math.min(MAX_SEC, analysis.duration || MAX_SEC));
 
@@ -164,7 +175,7 @@ async function videoWebp(buffer) {
                     '-t',String(duration),
                     '-vf',`fps=${fps},scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE}:(in_w-out_w)/2:(in_h-out_h)/2,setsar=1`,
                     '-an','-c:v','libwebp','-lossless','0','-compression_level','6',
-                    '-q:v',String(quality),'-loop','0','-preset','picture','-vsync','0',
+                    '-q:v',String(quality),'-loop','0','-preset','picture','-fps_mode','cfr',
                     '-threads','2'
                 ]);
                 // Leave room for the EXIF chunk added by makeSticker().
@@ -177,12 +188,32 @@ async function videoWebp(buffer) {
     if (lastError && !lastError.message?.includes('Sticker is still')) throw lastError;
     throw new Error('The video could not be reduced below WhatsApp\'s 1 MB animated-sticker limit, even after automatic trimming to 1 second.');
 }
-async function imageWebp(buffer) {
+export async function imageWebp(buffer) {
     return ffmpeg(buffer,'bin','webp',['-filter_complex',squareFilter(),'-map','[out]','-frames:v','1','-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','80','-an']);
 }
-async function stickerWebp(buffer, animated) {
+export async function stickerWebp(buffer, animated) {
+    // WebP inputs are normalized with sharp: ffmpeg-static cannot decode
+    // animated WebP at all (its WebP demuxer rejects animated files), and
+    // a non-square WebP must become exactly 512x512. sharp preserves
+    // animation (pages: -1 + loop 0). Already-square inputs pass through
+    // untouched. Non-WebP inputs keep the ffmpeg square filter below.
+    if (isWebpBuffer(buffer)) {
+        const [w, h] = webpSize(buffer);
+        if (w === 512 && h === 512 && buffer.length <= 880 * 1024) return buffer;
+        const isAnim = animated || isAnimatedWebp(buffer);
+        let last;
+        for (const q of [75, 60, 45]) {
+            last = await sharp(buffer, { pages: -1 })
+                .resize(512, 512, { fit: 'cover', position: 'centre' })
+                .webp({ quality: q, ...(isAnim ? { loop: 0 } : {}) })
+                .toBuffer();
+            if (last.length <= 880 * 1024) return last;
+        }
+        if (last.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit after optimization.');
+        return last;
+    }
     const args = ['-filter_complex', squareFilter(animated ? 15 : null), '-map', '[out]'];
-    if (animated) args.push('-t',String(MAX_SEC),'-vsync','0','-loop','0');
+    if (animated) args.push('-t',String(MAX_SEC),'-fps_mode','cfr','-loop','0');
     else args.push('-frames:v','1');
     args.push('-c:v','libwebp','-lossless','0','-compression_level','6','-q:v','75','-an');
     let data;
@@ -196,11 +227,12 @@ async function stickerWebp(buffer, animated) {
     if (data.length > 1024 * 1024) throw new Error('Sticker is larger than WhatsApp upload limit after optimization.');
     return data;
 }
-function exifData(pack, author) {
+// Single-name EXIF: pack name + pack id + emojis, NO publisher field —
+// that is what makes the sticker detail read just the one name.
+export function exifData(pack) {
     const json = Buffer.from(JSON.stringify({
         'sticker-pack-id':'com.zeromd.audiosticker',
-        'sticker-pack-name':String(pack || 'Zero MD').slice(0,128),
-        'sticker-pack-publisher':String(author || 'Zero MD').slice(0,128),
+        'sticker-pack-name':String(pack || DEFAULT_PACK).slice(0,128),
         emojis:['🔊'],
     }));
     const head = Buffer.from([0x49,0x49,0x2a,0,8,0,0,0,1,0,0x41,0x57,7,0,0,0,0,0,0x16,0,0,0]);
@@ -224,7 +256,7 @@ function addExif(webp, exif) {
     const head = Buffer.alloc(8); head.write('RIFF',0,4,'ascii'); head.writeUInt32LE(body.length,4);
     return Buffer.concat([head,body]);
 }
-async function makeSticker(buffer, kind, pack, author, animated = false) {
+export async function makeSticker(buffer, kind, pack, animated = false) {
     let data = buffer, duration = null;
     if (kind === 'video') {
         const encoded = await videoWebp(buffer);
@@ -232,7 +264,7 @@ async function makeSticker(buffer, kind, pack, author, animated = false) {
         duration = encoded.duration;
     } else if (kind === 'image') data = await imageWebp(buffer);
     else if (kind === 'sticker') data = await stickerWebp(buffer, animated);
-    const result = addExif(data,exifData(pack,author));
+    const result = addExif(data,exifData(pack));
     if (kind === 'video' && result.length > 1024 * 1024) {
         throw new Error('Final animated sticker exceeds WhatsApp 1 MB upload limit after metadata.');
     }
@@ -297,7 +329,7 @@ export default {
             '🎬 Video: send/reply with '+command+' to create a sticker with its audio.\n\n' +
             '🖼️ Photo/sticker: send/reply with '+command+', then reply to that media with audio/voice/video and '+command+'.\n\n' +
             '⏱️ Session: '+SESSION_SEC+' seconds\n🎵 Audio limit: '+MAX_SEC+' seconds\n' +
-            '✏️ Custom pack: '+command+' Pack Name\n👑 Author: '+STICKER_AUTHOR+' (automatic)\n✖️ Cancel: '+command+' batal\n\n✦ Zero MD'
+            '✏️ Custom pack: '+command+' Pack Name\n✖️ Cancel: '+command+' batal\n\n✦ Zero MD'
         );
         if (session && (media.kind==='audio' || media.kind==='video')) {
             await react(ctx,'⏳');
@@ -312,10 +344,8 @@ export default {
         await react(ctx,'⏳');
         try {
             const pack=(arg.split('|')[0] || DEFAULT_PACK).trim() || DEFAULT_PACK;
-            // Keep the requested creator credit on every generated audio sticker.
-            const author=STICKER_AUTHOR;
             const buffer=await download(ctx,media);
-            const stickerResult=await makeSticker(buffer,media.kind,pack,author,media.animated);
+            const stickerResult=await makeSticker(buffer,media.kind,pack,media.animated);
             const sticker=stickerResult.data;
             const stickerDuration=stickerResult.duration;
             const animated=media.kind==='video' || (media.kind==='sticker' && media.animated);
