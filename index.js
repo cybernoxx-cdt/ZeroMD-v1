@@ -40,6 +40,8 @@ import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/medi
 import { getReconnectDelay } from './lib/reconnect-policy.js';
 import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
 import { applySavedAutoStatusState, stopAutoStatus } from './lib/auto-status.js';
+import { autoCallKey, loadAutoCallState, saveAutoCallState, listAutoCallStates, resolveAutoCallFromJson } from './lib/auto-call.js';
+import { loadNoAnswerList, setNoAnswerCache, isNoAnswerNumber, cleanNoAnswerNum, getNoAnswerSet } from './lib/noanswer.js';
 import { resetStatusSenderKeyOnce } from './lib/status-resolve.js';
 import { shouldSendConnectNotice } from './lib/bconnect.js';
 import { sendCompleteReaction, preloadReactionStickers } from './lib/reaction-stickers.js';
@@ -212,16 +214,53 @@ const MENU_TEXT = () => [
     `> ${config.botName}`,
 ].join('\n');
 
-const STATUS_TEXT = () =>
-`📞 *Auto Call:* ${statusIcon()}
-
-${CALL_ON
-    ? 'Configured media auto-plays only for incoming one-to-one calls.'
-    : 'The bot ignores calls until you turn it ON.'}
-
-Use ${prefix}callhelp for all commands.
-
-${texts.footer}`;
+// Bare `.call` status card (batch 28): this session's live state PLUS
+// every session's saved state from MongoDB. Per-session storage means
+// a `.call off` on THIS session cannot stop ANOTHER session answering
+// (the same call is offered to two sessions — batch 27 dual-accept),
+// so the card must show which session is still ON instead of letting
+// one OFF look like everything is off.
+async function buildCallStatusText(saveOutcome = null) {
+    const lines = [
+        `📞 *Auto Call:* ${statusIcon()}`,
+        '',
+        CALL_ON
+            ? 'Configured media auto-plays only for incoming one-to-one calls.'
+            : 'The bot ignores calls until you turn it ON.',
+        '',
+    ];
+    // Batch 29: per-number auto-answer OFF list for this session.
+    const offList = [...getNoAnswerSet()].sort();
+    lines.push(
+        offList.length
+            ? `📵 *No-answer:* ${offList.length} number${offList.length === 1 ? '' : 's'} — ${offList.slice(0, 5).map((n) => `\`+${n}\``).join(', ')}${offList.length > 5 ? ` (+${offList.length - 5} more)` : ''} — use \`.noanswer\` to manage.`
+            : '📵 *No-answer:* none — every number is auto-answered. Use `.noanswer <number> off` to turn one off.',
+        '',
+    );
+    if (saveOutcome && !saveOutcome.verified) {
+        lines.push('⚠️ *Save not verified* — the toggle applies to this run, but a restart may restore the old value. Run `.call off` again.', '');
+    }
+    if (dbOn()) {
+        try {
+            const rows = await listAutoCallStates(Setting);
+            if (rows.length) {
+                lines.push('*All sessions (MongoDB):*');
+                for (const r of rows) {
+                    const label = r.legacy ? 'legacy shared key' : r.sessionKey;
+                    const mine = !r.legacy && r.sessionKey === SESSION_KEY ? ' ← this session' : '';
+                    lines.push(`• \`${label}\` — ${r.value ? '🟢 ON' : '🔴 OFF'}${mine}`);
+                }
+                lines.push('', 'Sessions with no saved key boot to the default (OFF).');
+            }
+        } catch (e) {
+            lines.push(`⚠️ Could not read other sessions’ states: ${String(e?.message || e).slice(0, 120)}`);
+        }
+    } else {
+        lines.push('⚠️ MongoDB is down — showing this session only (local file).');
+    }
+    lines.push('', `Use ${prefix}callhelp for all commands.`, '', texts.footer);
+    return lines.join('\n');
+}
 
 // ================= SETTINGS (ON/OFF) =================
 // Saved in MongoDB if available, otherwise ./data/settings.json
@@ -251,6 +290,9 @@ let CALL_ON = config.autoCallDefault;
 // number). Default is Private.
 const BOT_MODE_KEY = `botMode:${SESSION_KEY}`;
 const BOT_MODE_CONFIGURED_KEY = `botModeConfigured:${SESSION_KEY}`;
+// Auto-call state is per session too (batch 28) — a bare `autoCall` key
+// was one document for all four workers (see lib/auto-call.js).
+const AUTO_CALL_KEY = autoCallKey(SESSION_KEY);
 let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
 let connectNoticeSent = false;
@@ -262,8 +304,9 @@ let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
 async function loadSettings() {
     try {
         if (dbOn()) {
-            const st = await Setting.findOne({ key: 'autoCall' });
-            if (st) CALL_ON = !!st.value;
+            // Batch 28: per-session key (namespaced wins, legacy bare key
+            // is the fallback) — the toggle and the gate read the SAME key.
+            CALL_ON = await loadAutoCallState(Setting, SESSION_KEY, config.autoCallDefault);
             const mode = await Setting.findOne({ key: BOT_MODE_KEY });
             const modeConfigured = await Setting.findOne({ key: BOT_MODE_CONFIGURED_KEY });
             if (modeConfigured?.value === true && ['self', 'inbox', 'group', 'both'].includes(mode?.value)) {
@@ -280,7 +323,7 @@ async function loadSettings() {
             MENU_IMAGE_URL = menuImage?.value || DEFAULT_MENU_IMAGE;
         } else if (fs.existsSync(SETTINGS_FILE)) {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
-            if (typeof j.autoCall === 'boolean') CALL_ON = j.autoCall;
+            CALL_ON = resolveAutoCallFromJson(j, SESSION_KEY, CALL_ON);
             if (j[BOT_MODE_CONFIGURED_KEY] === true && ['self', 'inbox', 'group', 'both'].includes(j[BOT_MODE_KEY])) {
                 BOT_MODE = j[BOT_MODE_KEY];
             } else {
@@ -293,6 +336,13 @@ async function loadSettings() {
         }
     } catch (e) {
         console.log('Settings load error (running on defaults):', e?.message || e);
+    }
+    // Batch 29: per-number auto-answer OFF list for this session — the
+    // gate cache is populated at boot and updated on every toggle, so
+    // the toggle and the gate never disagree within a run. Never throws
+    // (an unreadable list means "answer everything").
+    try { setNoAnswerCache(await loadNoAnswerList(SESSION_KEY)); } catch (e) {
+        console.log('No-answer list load failed (answering all numbers):', e?.message || e);
     }
     await saveImageSettings();
     console.log('📞 Auto call:', CALL_ON ? 'ON' : 'OFF');
@@ -311,15 +361,32 @@ async function loadSettings() {
 // (updateLastSeenPrivacy / updateOnlinePrivacy) exist anywhere.
 async function setCallOn(v) {
     CALL_ON = v;
+    let saved = 'none';
+    let verified = false;
     try {
         if (dbOn()) {
-            await Setting.findOneAndUpdate({ key: 'autoCall' }, { value: v }, { upsert: true });
-        } else {
-            fs.mkdirSync('./data', { recursive: true });
-            const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
-            fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, autoCall: v, [BOT_MODE_KEY]: BOT_MODE }, null, 2));
+            // Batch 28: namespaced per-session key, read back to verify —
+            // a dropped write must never look like a saved OFF.
+            await saveAutoCallState(Setting, SESSION_KEY, v);
+            saved = 'mongo';
+            verified = true;
         }
+    } catch (e) {
+        // Loud, not swallowed: the toggle still applies to this run
+        // (CALL_ON is already set), but a restart may restore the old
+        // value — the `.call` card carries the ⚠️ line too.
+        console.log('❌ .call save FAILED (MongoDB — toggle still applies to this run, but a restart may restore the old value):', e?.message || e);
+    }
+    // Local mirror: written on EVERY toggle (not only when MongoDB is
+    // down), so the file fallback is never stale. It NEVER overrides
+    // MongoDB — loadSettings reads MongoDB whenever dbOn().
+    try {
+        fs.mkdirSync('./data', { recursive: true });
+        const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
+        fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, [AUTO_CALL_KEY]: v, [BOT_MODE_KEY]: BOT_MODE }, null, 2));
+        if (saved === 'none') { saved = 'local'; verified = true; }
     } catch (e) { console.log('Settings save error:', e.message); }
+    return { saved, verified };
 }
 
 async function saveImageSettings() {
@@ -1080,6 +1147,18 @@ async function setupVoip(sock) {
                 console.log('⏸️ auto call OFF → ignore:', from);
                 return;
             }
+            // Batch 29: per-number auto-answer OFF — a listed number's
+            // call rings unanswered (NOT rejected, unlike the blocklist,
+            // which the adapter wrapper already enforced before this
+            // handler ran — a blocked number never reaches here). The
+            // match is on the caller's PN (callerPn, resolved by the
+            // library from the offer stanza), falling back to the raw
+            // offer JID digits.
+            const callerNum = cleanNoAnswerNum(incoming?.callerPn || from);
+            if (callerNum && isNoAnswerNumber(callerNum)) {
+                console.log('⏸️ auto-answer OFF for this number → ignore:', from);
+                return;
+            }
             if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
                 console.log('⏭️ Call slot busy; rejecting incoming call:', callId);
                 try { await voip.reject(callId, from); } catch {}
@@ -1802,13 +1881,12 @@ async function executeCommand(sock, m) {
     }
 
     if (isCall) {
-        if (arg === 'on') await setCallOn(true);
-        if (arg === 'off') {
-            await setCallOn(false);
-        }
-        // Numbered menu (base's `.call` status options); STATUS_TEXT()
+        let saveOutcome = null;
+        if (arg === 'on') saveOutcome = await setCallOn(true);
+        if (arg === 'off') saveOutcome = await setCallOn(false);
+        // Numbered menu (base's `.call` status options); the status body
         // already ends with the footer, so no second footer is appended.
-        await sendNumberedMenu(sock, jid, { body: STATUS_TEXT(), footer: '', options: callStatusOptions(prefix), quoted: m });
+        await sendNumberedMenu(sock, jid, { body: await buildCallStatusText(saveOutcome), footer: '', options: callStatusOptions(prefix), quoted: m });
         return;
     }
 

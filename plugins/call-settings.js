@@ -21,8 +21,13 @@
 // incoming-offer wrapper before an offer ever reaches index.js.
 // Settings persist in MongoDB collection zeromd_voip_settings; call
 // history in zeromd_voip_calllogs.
+import { Button } from '@dnuzi/baileys';
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
 import { sendNumberedMenu, callHelpSections, callListOptions, callModeSections } from '../lib/call-menus.js';
+// Batch 29: per-number auto-answer OFF (.noanswer) — same MongoDB
+// namespaced pattern as lib/auto-call.js, same native menu as
+// plugins/bconnect.js.
+import { addNoAnswerNumber, removeNoAnswerNumber, loadNoAnswerList, isNoAnswerNumber } from '../lib/noanswer.js';
 // Batch 26: .set-default reuses the quoted-media download path instead
 // of duplicating it.
 import { findMedia, downloadMedia, containsViewOnce } from './media-packs.js';
@@ -101,6 +106,55 @@ function resolveTargetJid(ctx, arg) {
     if (ctxInfo?.participant) return String(ctxInfo.participant);
     if (jid && !jid.endsWith('@g.us')) return jid;
     return null;
+}
+
+const MAX_QUICK_REPLY_BUTTONS = 4;
+
+// Send a menu: Button quick replies when the rows fit (<= 4, like
+// .bconnect and .mode), a nativeFlow list when they do not (like
+// cinesubz promptWithButtons), and a plain-text fallback if both fail.
+// Button taps arrive as command text (extractCommandText in index.js),
+// so they route back into the plugin as normal commands.
+async function sendMenu(ctx, { body, rows, buttonText }) {
+    const prefix = ctx.prefix || '.';
+    if (rows.length && rows.length <= MAX_QUICK_REPLY_BUTTONS) {
+        try {
+            const btn = new Button(ctx.sock)
+                .setBody(body)
+                .setFooter(FOOTER);
+            for (const row of rows) btn.reply(row.label, row.id);
+            await btn.send(ctx.jid, { quoted: ctx.m });
+            return true;
+        } catch (e) {
+            console.log('[NOANSWER] Quick-reply buttons failed, falling back to list:', e?.message || e);
+        }
+    }
+    if (rows.length) {
+        try {
+            await ctx.sock.sendMessage(ctx.jid, {
+                text: body,
+                footer: FOOTER,
+                nativeFlow: [{
+                    text: buttonText || 'Select',
+                    sections: [{ title: 'OPTIONS', rows: rows.map((r) => ({
+                        title: r.label, id: r.id, rowId: r.id, description: r.description || '',
+                    })) }],
+                }],
+            }, { quoted: ctx.m });
+            return true;
+        } catch (e) {
+            console.log('[NOANSWER] Native list failed, falling back to text:', e?.message || e);
+        }
+    }
+    try {
+        const lines = rows.map((r, i) => `${i + 1}. ${r.label}${r.description ? ' — ' + r.description : ''}`);
+        await ctx.sock.sendMessage(ctx.jid, {
+            text: `${body}\n\n${lines.join('\n')}\n\nReply with \`${prefix}noanswer <number>\` to pick one.`,
+        }, { quoted: ctx.m });
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 const callStatus = {
@@ -476,6 +530,104 @@ const callBlocklist = {
     },
 };
 
+// .noanswer — per-number auto-answer OFF (batch 29, owner only).
+//
+//   .noanswer              — native menu of the numbers with
+//                            auto-answer OFF on THIS session
+//   .noanswer <number>     — ON / OFF buttons for that number
+//   .noanswer <number> on  — auto-answer this number again
+//   .noanswer <number> off — do NOT auto-answer this number
+//
+// OFF means the call rings unanswered (ignored) — NOT rejected. That
+// is the difference from .call-block (auto-reject, adapter blocklist,
+// enforced before index.js ever sees the offer). A blocked number
+// never reaches the noanswer gate, so block takes precedence.
+// The list is saved per session in MongoDB (`autoAnswerOff:<session>`
+// in lib/noanswer.js) and takes effect immediately, no restart.
+const noAnswer = {
+    name: 'noanswer',
+    aliases: [],
+    category: 'call',
+    desc: 'Turn auto-answer OFF for a number (owner only)',
+    ownerOnly: true,
+    reactEmojis: ['📵', '📞'],
+    async run(ctx) {
+        const { args = [], prefix, reply, isOwner, state } = ctx;
+        if (!isOwner) return reply('🔒 Owner only.');
+        const sessionKey = state?.sessionKey || '';
+        // Number: a typed arg must be a valid number on its own — an
+        // invalid arg must NOT silently fall back to the chat JID
+        // (resolveTargetJid would return the owner's JID for garbage,
+        // and `.noanswer abc off` would then switch off the OWNER).
+        // Reply/mention support applies only when no number is typed.
+        const num = args[0] ? clean(args[0]) : clean(resolveTargetJid(ctx, undefined));
+
+        // .noanswer <number> on|off — save the choice, text confirmation.
+        if (args.length >= 2) {
+            const action = String(args[1] || '').toLowerCase();
+            if (!num || num.length < 10 || num.length > 15) {
+                return reply(`Usage: \`${prefix}noanswer <number> on|off\`\n\n${FOOTER}`);
+            }
+            if (action !== 'on' && action !== 'off') {
+                return reply(`Usage: \`${prefix}noanswer <number> on|off\`\n\n${FOOTER}`);
+            }
+            const res = action === 'off'
+                ? await addNoAnswerNumber(sessionKey, num)
+                : await removeNoAnswerNumber(sessionKey, num);
+            if (!res.ok) return reply(`Usage: \`${prefix}noanswer <number> on|off\`\n\n${FOOTER}`);
+            const warn = res.verified ? '' : '\n\n⚠️ *Save not verified* — applies to this run, but a restart may restore the old list. Run it again.';
+            return reply(action === 'off'
+                ? `📵 Auto-answer OFF for \`+${num}\` — calls from this number will ring unanswered.${warn}\n\n${FOOTER}`
+                : `✅ Auto-answer ON for \`+${num}\` — calls from this number will be answered again.${warn}\n\n${FOOTER}`);
+        }
+
+        // .noanswer <number> — ON/OFF buttons for that number.
+        if (args.length === 1) {
+            if (!num || num.length < 10 || num.length > 15) {
+                return reply(`Usage: \`${prefix}noanswer <number>\`\n\n${FOOTER}`);
+            }
+            const off = isNoAnswerNumber(num);
+            const body = [
+                `📵 *Auto-Answer — +${num}*`,
+                '',
+                `Current: *${off ? 'OFF — calls ring unanswered' : 'ON — calls are auto-answered'}*`,
+                '',
+                'Pick ON or OFF below.',
+            ].join('\n');
+            const rows = [
+                { label: '✅ ON', description: 'Auto-answer this number', id: `${prefix}noanswer ${num} on` },
+                { label: '❌ OFF', description: 'Do not auto-answer this number', id: `${prefix}noanswer ${num} off` },
+                { label: '◀ Back', description: 'Back to the no-answer list', id: `${prefix}noanswer` },
+            ];
+            await sendMenu(ctx, { body, rows, buttonText: '📋 ON / OFF' });
+            return;
+        }
+
+        // .noanswer — list menu for this session.
+        const list = await loadNoAnswerList(sessionKey);
+        if (!list.length) {
+            return reply(
+                `📵 *No-Answer List (0)*\n\n` +
+                '_No numbers with auto-answer off._\n\n' +
+                `Usage: \`${prefix}noanswer <number>\` — pick ON/OFF for that number, or \`${prefix}noanswer <number> off\` to turn it off directly.\n\n${FOOTER}`
+            );
+        }
+        const body = [
+            '📵 *Auto-Answer OFF — Numbers*',
+            '',
+            'These numbers ring unanswered on this session. Tap one to turn auto-answer back ON.',
+            '',
+            ...list.map((n) => `• \`+${n}\` — *OFF*`),
+        ].join('\n');
+        const rows = list.map((n) => ({
+            label: `+${n} — OFF`,
+            description: 'Tap to turn auto-answer ON',
+            id: `${prefix}noanswer ${n}`,
+        }));
+        await sendMenu(ctx, { body, rows, buttonText: '📋 Select a number' });
+    },
+};
+
 const callStats = {
     name: 'call-stats',
     aliases: [],
@@ -661,4 +813,4 @@ const callHelp = {
     },
 };
 
-export default [callStatus, callMode, callRes, callLoop, callDelay, setAudio, setVideo, setDefault, callMedia, callBlock, callUnblock, callBlocklist, callStats, callLog, callList, callHelp];
+export default [callStatus, callMode, callRes, callLoop, callDelay, setAudio, setVideo, setDefault, callMedia, callBlock, callUnblock, callBlocklist, noAnswer, callStats, callLog, callList, callHelp];
