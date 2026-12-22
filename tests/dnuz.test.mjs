@@ -87,7 +87,7 @@ test('outgoing calls use the native VoipController.place entry point', async () 
     const controller = { async place(...args) { calls.push(args); return { callId: 'native-place-call' }; } };
     const call = await placeNativeControllerCall(controller, '94770000000', '/tmp/video.mp4', 'video', '480p', { loop: true });
     assert.equal(call.callId, 'native-place-call');
-    assert.deepEqual(calls, [['94770000000', { video: '/tmp/video.mp4' }, '480p', { loop: true }]]);
+    assert.deepEqual(calls, [['94770000000', { video: '/tmp/video.mp4' }, '480p', { loop: true, startVideoOnFirst: true }]]);
 });
 
 test('incoming video is accepted with its media on the initial accept', async () => {
