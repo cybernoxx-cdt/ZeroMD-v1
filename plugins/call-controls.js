@@ -64,14 +64,37 @@ const calls = {
         if (!adapter) return;
         const active = adapter.getActiveCalls();
         const ringing = adapter.getRinging();
+        // Batch 27: library-level state — the adapter's live set and the
+        // library's counts can disagree (a stuck manager session), and that
+        // mismatch is exactly the Dec 22 `.acall` "max concurrent calls
+        // reached (1)" failure. Show the engine entries so the occupying
+        // call is visible even when the adapter tracks nothing.
+        let engine = null;
+        try { engine = adapter.getEngineState?.() || null; } catch {}
+        const engineStateById = new Map((engine?.managerCalls || []).map((c) => [c.callId, c]));
+        const liveIds = new Set(active.map((c) => c.callId));
+        const managerActive = (engine?.managerCalls || []).filter((c) => !c.ended && !c.acceptBlocked);
+        const stuck = managerActive.filter((c) => !liveIds.has(c.callId));
         const activeLines = active.length
-            ? active.map((c) => `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} \`${String(c.peerJid || '').split('@')[0]}\` (${c.durationSec}s)${c.isRecording ? ' [REC]' : ''}${c.isSilenced ? ' [SILENT]' : ''}`)
+            ? active.map((c) => {
+                const state = engineStateById.get(c.callId)?.state || 'active';
+                const dir = c.direction || 'outgoing';
+                return `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} ${dir} · ${state} | \`${String(c.peerJid || '').split('@')[0]}\` (${c.durationSec}s)${c.isRecording ? ' [REC]' : ''}${c.isSilenced ? ' [SILENT]' : ''}`;
+            })
             : ['No active calls'];
         const ringLines = ringing.length
-            ? ringing.map((o) => `\`${shortId(o.callId)}\` | ${o.isVideo ? '🎥' : '🎙️'} \`${String(o.jid || '').split('@')[0]}\` | ringing`)
+            ? ringing.map((o) => `\`${shortId(o.callId)}\` | ${o.isVideo ? '🎥' : '🎙️'} incoming · ringing | \`${String(o.jid || '').split('@')[0]}\`${o.canAccept === false ? ' [BLOCKED]' : ''}`)
             : ['No ringing calls'];
+        const engineLines = engine
+            ? (managerActive.length
+                ? managerActive.map((c) => `\`${shortId(c.callId)}\` | ${c.isVideo ? '🎥' : '🎙️'} ${c.direction || '?'} · ${c.state || '?'} | \`${String(c.peerJid || '').split('@')[0]}\`${c.acceptBlocked ? ' [BLOCKED]' : ''}${liveIds.has(c.callId) ? '' : ' ⚠️ not tracked by adapter'}`)
+                : ['No library calls'])
+            : [];
+        const mismatch = engine && (managerActive.length !== active.length || stuck.length > 0)
+            ? `\n⚠️ Engine counts ${managerActive.length} active but the adapter tracks ${active.length}${stuck.length ? ` — ${stuck.length} slot(s) may be stuck` : ''}`
+            : '';
         const body =
-            `📞 *Live Calls*\n\n*Active (${active.length})*\n${activeLines.join('\n')}\n\n*Ringing (${ringing.length})*\n${ringLines.join('\n')}\n\n${FOOTER}`;
+            `📞 *Live Calls*\n\n*Active (${active.length})*\n${activeLines.join('\n')}\n\n*Ringing (${ringing.length})*\n${ringLines.join('\n')}${engine ? `\n\n*Engine (${engine.maxConcurrentCalls ?? '?'} max)*\n${engineLines.join('\n')}${mismatch}` : ''}\n\n${FOOTER}`;
         // Numbered menu (base's `.calls` options, by ringing/active
         // state); the body already ends with the footer, so none is
         // appended.

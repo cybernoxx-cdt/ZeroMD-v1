@@ -30,7 +30,7 @@ import { loadSession, sessionHash, validateSessionDir, encryptSessionData, decry
 import { unwrapMessage } from './lib/unwrap.js';
 import { downloadToFile } from './lib/download.js';
 import { MAX_PCM_CACHE_ENTRIES, MAX_FILE_CACHE_ENTRIES, MSG_CACHE_MAX, PRE_DECODE_DEADLINE_MS, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
-import { createVoipAdapter } from './lib/dnuz-voip.js';
+import { createVoipAdapter, awaitPendingAccept, createOfferDeduper, formatOfferLog } from './lib/dnuz-voip.js';
 import { createCallScreener } from './lib/call-screener.js';
 import { validateMediaFile } from './security.js';
 import { getLatestCallMedia } from './lib/media-store.js';
@@ -113,11 +113,13 @@ setInterval(() => console.log('BOT_HEARTBEAT'), 30000).unref();
 
 // ================= SETTINGS =================
 const { prefix, texts } = config;
-// Concurrent call limit: CALL_LIMIT env (default 1, hard cap 50).
+// Concurrent call limit: CALL_LIMIT env (default 3, hard cap 50).
 // (config.voip is gone with the old VoIP system — capacity comes from
 // the Dnuz adapter in the VoIP phase; this cap is the pre-adapter guard.)
-const configuredCallLimit = Number(process.env.CALL_LIMIT || 1);
-// Keep one VoIP call per linked device. High parallel signaling is intentionally disabled.
+const configuredCallLimit = Number(process.env.CALL_LIMIT || 3);
+// Batch 27: default 3, matching the base's config.js:58 — v1's default
+// was 1, and that IS the Dec 22 `.acall` "max concurrent calls
+// reached (1)" failure (the base dials 3 at a time; v1 blocked at 1).
 const MAX_CONCURRENT_CALLS = Math.max(1, Math.min(50, configuredCallLimit));
 const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
@@ -787,6 +789,7 @@ async function wipeSession() {
 // double-handle the same offer.
 const handled = new Set();      // calls already played / playing (prevents duplicates)
 const accepting = new Set();
+const seenIncoming = createOfferDeduper(60000); // batch 27: duplicate-offer dedupe (run #995 logged 008BB0FA twice)
 let VOIP = null;                // current Dnuz VoIP adapter (set by setupVoip)
 let SCREENER = null;            // Sinhala AI call screener (set after VoIP setup)
 let voipInitPromise = null;     // resolves only after the VoIP adapter is ready
@@ -845,14 +848,26 @@ async function answerIncoming(voip, sock, callInfo) {
     let call = null;
     try {
         if (endedCalls.has(callId)) return;
-        // Answer immediately on silence/black; real media is swapped in
-        // below once prepared, so a slow conversion never leaves the
-        // caller ringing.
+        // Batch 27: acceptIncoming() returns a PendingCall SYNCHRONOUSLY
+        // while the library accept still runs async inside it — the old
+        // code logged the accepted line here before the library accept
+        // had resolved, and then converted media for calls that failed
+        // ("cannot be accepted right now", run #995). Await the real
+        // outcome FIRST: on failure, log the true reason and return
+        // without converting or playing anything.
         call = voip.acceptIncoming({ id: callId, from, isVideo });
         handled.add(callId);
         call.once('ended', reason => markCallEnded(callId, reason));
-        console.log('✅ Incoming call accepted immediately:', callId);
+        const outcome = await awaitPendingAccept(call, 15000);
+        if (!outcome.ok) {
+            console.log('❌ Incoming call could not be accepted:', callId, '-', outcome.reason);
+            return;
+        }
+        console.log('✅ Incoming call accepted:', callId);
 
+        // Answer immediately on silence/black; real media is swapped in
+        // below once prepared, so a slow conversion never leaves the
+        // caller ringing.
         const latest = getLatestCallMedia(SESSION_KEY)?.file || '';
         // Batch 13: the WhatsApp-set default is the first candidate — an
         // incoming call must play the default the owner set, not just the
@@ -1037,7 +1052,24 @@ async function setupVoip(sock) {
         try {
             const callId = incoming?.callId ?? incoming?.id;
             if (!callId) return;
+            // Batch 27: the library can emit the same offer twice (run #995
+            // logged the INCOMING line twice for 008BB0FA) — drop the
+            // duplicate before anything logs or answers.
+            if (seenIncoming.isDuplicate(callId)) {
+                console.log('⏭️ Duplicate offer ignored:', callId);
+                return;
+            }
             const from = incoming?.jid ?? incoming.caller ?? incoming.from;
+            // Batch 27: per-offer instrumentation — the offer stanza
+            // carries no callee/target JID, so this line is what names,
+            // per session, which sessions received the same callId (the
+            // run #995 dual-accept). Send it back on the next live call.
+            let managerActive = '?';
+            try {
+                const engine = voip.getEngineState?.();
+                if (engine) managerActive = engine.managerCalls.filter((c) => !c.ended && !c.acceptBlocked).length;
+            } catch {}
+            console.log(formatOfferLog({ sessionKey: SESSION_KEY, ourJid: sock.user?.id, offer: incoming, managerActive, maxCalls: MAX_CONCURRENT_CALLS }));
             // Group calls are intentionally never auto-accepted.
             if (incoming.isGroup || incoming.groupJid || String(from || '').endsWith('@g.us')) {
                 console.log('⏭️ Group call ignored (one-to-one calls only):', callId);
