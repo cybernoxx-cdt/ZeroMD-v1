@@ -10,19 +10,76 @@
 // PN audience resolved to all-LID with NO addressing_mode attribute
 // on the stanza (see lib/status-send.js for the full method notes),
 // 90s split, and the 479 owner-only LID retry.
-import { downloadContentFromMessage } from '@dnuzi/baileys';
+//
+// Batch 34 (Dec 24, his order with a voice-note-status screenshot):
+// TWO ways in, TWO styles out, picked on buttons.
+//   - Search a song (.ssong <query>) OR reply to a song/audio with
+//     .ssong (no query) — the replied audio IS the song.
+//   - Both flows show the same two style buttons before anything is
+//     uploaded: (a) 🎙️ Audio only — a voice-note status, NO image,
+//     exactly like his screenshot; (b) 🖼️ With image — the current
+//     video style (photo/video/cover/colour build, unchanged).
+//   - The search result comes as a button message carrying the song's
+//     THUMBNAIL as the header image + the song NAME. The reply flow's
+//     card shows the derived title (no thumbnail exists — none is faked).
+//   - TITLE RULE: every uploaded part's caption is the plain normal
+//     song title — the old "(1/4)" part numbering (old line 538) is
+//     GONE from all paths. Audio statuses carry NO caption at all:
+//     WAProto IAudioMessage has no caption field (verified in the
+//     installed library, WAProto/index.d.ts) — a caption would be
+//     dropped by protobuf encoding. Style A renders exactly like his
+//     screenshot (waveform, no title below — the screenshot itself has
+//     no title). The title lives in the selection card, and for video
+//     style, as the plain caption.
+// Audio-status facts (installed @dnuzi/baileys 0.2.3, source-read):
+//   - sock.sendStatus has NO content-type restriction
+//     (socket-builder.js:128) — an audio payload flows through
+//     sendMessage('status@broadcast', ...) exactly like video, so the
+//     batch-31 sendStatusPart passes it through with the same ack gate
+//     + 479 retry. No audio variant of the send path was needed.
+//   - Audio mimetype default is 'audio/ogg; codecs=opus' and the
+//     library does NOT transcode — the plugin converts to opus with
+//     ffmpeg (the bot's established libopus pattern) and splits at
+//     60s: the app-side voice-status cap (the app records max 60s
+//     voice statuses). No cap constant exists in the library — stated
+//     honestly; the live test decides.
+//   - prepareWAMessageMedia auto-computes duration + waveform for
+//     ptt:true audio and backgroundArgb when options.backgroundColor
+//     is set (message-compose.js:506-509, 545) — sendStatusPart
+//     forwards opts.backgroundColor, and Style A passes the dark
+//     background from his screenshot (#111111, same as the colour
+//     song video). The payload deliberately omits `seconds` so the
+//     library computes duration itself (which also forces it to keep
+//     the original file for the waveform computation).
+import { downloadContentFromMessage, Button } from '@dnuzi/baileys';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 import { buildOwnerOnlyLidAudience, preflightStatusDevices, resolveStatusAudience, sendStatusPart } from '../lib/status-send.js';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
+import { FOOTER } from '../lib/call-menus.js';
 // WhatsApp status video: re-encode to WhatsApp-safe H.264/AAC (max
 // 1080x1920, CRF 18) with a real thumbnail + dimensions. Raw document
 // videos (HEVC/TikTok exports) render black on the sender's own status.
 // Longer than 90s splits into 90s parts posted in order.
 const STATUS_VIDEO_MAX_SECONDS = 90;
+// WhatsApp status audio (voice-note form): 60s parts. The app-side
+// voice-status recording cap; no library constant proves it — the live
+// test decides whether the server accepts 60s audio parts.
+export const STATUS_AUDIO_MAX_SECONDS = 60;
+// Dark background for audio statuses (the screenshot's background,
+// same 0x111111 as the colour song video). Forwarded through
+// sendStatusPart into the sendStatus options; the library turns it
+// into backgroundArgb on the audioMessage.
+const AUDIO_STATUS_BACKGROUND = '#111111';
+// Pending style choice: 60s, same shape as .saudio's session
+// (one pending choice per session; a new .ssong replaces the old one).
+const PENDING_TTL_MS = 60000;
+export const SSONG_PENDING = globalThis.__zeroMdSsongPending ||= new Map();
 
 async function prepareVideo(buffer, secondsHint) {
   const mod = await import('ffmpeg-static');
@@ -187,6 +244,15 @@ function isImageBuffer(buffer) {
   return false;
 }
 
+// True when the buffer is already an Opus-in-Ogg stream (a WhatsApp
+// voice note, or an opus file). The OpusHead packet starts at byte 28
+// of the first Ogg page (27-byte page header + 1-byte segment table).
+export function isOpusBuffer(buffer) {
+  if (!buffer || buffer.length < 36) return false;
+  if (buffer.toString('ascii', 0, 4) !== 'OggS') return false;
+  return buffer.subarray(0, 100).toString('ascii').includes('OpusHead');
+}
+
 async function downloadSongMp3(sourceUrl) {
   const result = await shaggyApi('mp3', { url: sourceUrl });
   if (result.buffer) {
@@ -341,6 +407,62 @@ async function makeColorSongVideo(audioBuffer) {
   } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 
+// Audio-only style: the song as Opus voice-note parts, 60s each.
+// The library does NOT transcode (its audio mimetype is opus and it
+// uploads as-is), so every part is encoded here with the bot's
+// established libopus settings (48kHz mono, 64k, `-application audio`
+// — a song, not a voice call). An already-opus input (a replied voice
+// note) goes through the same encode so every part is a clean 60s cut.
+export async function prepareAudioParts(audioBuffer, secondsHint) {
+  if (!Buffer.isBuffer(audioBuffer) || !audioBuffer.length) throw new Error('No audio to post as a status.');
+  const ffmpeg = await getFfmpeg();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-status-audio-'));
+  try {
+    const input = path.join(dir, 'input.audio');
+    await fs.writeFile(input, audioBuffer);
+    const probe = await ffmpegRun(ffmpeg, ['-i', input]);
+    const seconds = probeDuration(probe.err) || Number(secondsHint || 0) || STATUS_AUDIO_MAX_SECONDS;
+    if (!seconds || seconds <= 0) throw new Error('Could not read the song length.');
+    const parts = [];
+    for (let start = 0, i = 1; start < seconds; start += STATUS_AUDIO_MAX_SECONDS, i++) {
+      const partSeconds = Math.min(STATUS_AUDIO_MAX_SECONDS, seconds - start);
+      // A trailing remainder under 1s is encoder padding (an Opus part
+      // cut at exactly 60s probes as ~60.04s), not content — uploading
+      // it would post a near-empty phantom part. Fold it away.
+      if (partSeconds < 1 && i > 1) break;
+      const output = path.join(dir, 'part' + i + '.ogg');
+      const enc = await ffmpegRun(ffmpeg, ['-y', '-v', 'error', '-ss', String(start), '-i', input,
+        '-t', String(STATUS_AUDIO_MAX_SECONDS),
+        '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '64k',
+        '-application', 'audio', '-f', 'ogg', output]);
+      if (enc.code !== 0) throw new Error('Status audio encode failed: ' + enc.err.slice(-200));
+      const buffer = await fs.readFile(output);
+      if (buffer.toString('ascii', 0, 4) !== 'OggS') throw new Error('Status audio encode produced a non-Opus file.');
+      parts.push({ buffer, seconds: Math.round(partSeconds), mimetype: 'audio/ogg; codecs=opus', ptt: true });
+    }
+    return parts;
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
+function formatDuration(totalSeconds) {
+  const s = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+// Title for a REPLIED song: the message's caption first, then its file
+// name (extension stripped), then the honest fallback. A plain
+// audioMessage/voice note carries NO title field in the proto (no
+// caption, no fileName) — so a bare voice note is just "Voice Note".
+// The title is shown on the style card and, for video style, as the
+// plain caption; an audio status has no caption field at all.
+export function deriveReplyTitle(node) {
+  const caption = cleanText(node?.caption, 160);
+  if (caption) return caption;
+  const fileName = String(node?.fileName || '').trim();
+  if (fileName) return fileName.replace(/\.[^.]+$/, '').trim() || 'Voice Note';
+  return 'Voice Note';
+}
+
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
   let current = message || {};
@@ -363,19 +485,31 @@ function getMedia(message) {
   const inner = unwrap(message);
   if (inner.imageMessage) return { type: 'image', node: inner.imageMessage };
   if (inner.videoMessage) return { type: 'video', node: inner.videoMessage };
+  if (inner.audioMessage) return { type: 'audio', node: inner.audioMessage };
   if (inner.documentMessage) {
     const node = inner.documentMessage;
     const mime = String(node.mimetype || '').toLowerCase();
     // Documents use WhatsApp's document media key/type even when their MIME is image/* or video/*.
     if (mime.startsWith('image/')) return { type: 'image', downloadType: 'document', node };
     if (mime.startsWith('video/')) return { type: 'video', downloadType: 'document', node };
+    if (mime.startsWith('audio/')) return { type: 'audio', downloadType: 'document', node };
     return { type: 'document', node };
   }
   return null;
 }
+// Test seam (batch-12 pattern): the media download goes through this
+// binding so the test can stub it; production always uses the real
+// downloadContentFromMessage. __setDownloadContentForTests returns a
+// restore function.
+let downloadContentImpl = downloadContentFromMessage;
+export function __setDownloadContentForTests(fn) {
+  const prev = downloadContentImpl;
+  downloadContentImpl = typeof fn === 'function' ? fn : downloadContentFromMessage;
+  return () => { downloadContentImpl = prev; };
+}
 async function download(node, type) {
   if (!node?.url && !node?.directPath) throw new Error('Media download path not found.');
-  const stream = await downloadContentFromMessage(node, type);
+  const stream = await downloadContentImpl(node, type);
   const chunks = []; let total = 0;
   for await (const part of stream) {
     total += part.length;
@@ -457,108 +591,329 @@ async function getViewers(sock, owners) {
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
+
+// ---- Batch 34: style-choice card + pending choice ------------------------
+// One pending choice per session (.saudio pattern): the key is the chat
+// + the sender, so a tap from another chat — or another person — can
+// never spend somebody else's choice. A new .ssong replaces the old
+// pending choice; an unpicked choice expires after 60s and never
+// uploads anything.
+function sessionKey(ctx) {
+  const m = ctx.m || {};
+  return String(ctx.jid) + ':' + String(m.key?.participant || m.key?.participantAlt || m.key?.remoteJid || ctx.jid);
+}
+function clearPending(token) {
+  const old = SSONG_PENDING.get(token);
+  if (old?.timer) clearTimeout(old.timer);
+  SSONG_PENDING.delete(token);
+}
+function storePending(ctx, token, entry) {
+  for (const [t, e] of SSONG_PENDING) {
+    if (e.senderKey === entry.senderKey && e.jid === entry.jid) clearPending(t);
+  }
+  entry.expiresAt = Date.now() + PENDING_TTL_MS;
+  entry.timer = setTimeout(() => {
+    if (SSONG_PENDING.get(token) === entry) {
+      SSONG_PENDING.delete(token);
+      ctx.sock.sendMessage(ctx.jid, { text: '⌛ Song style choice expired. Run `.ssong <song name>` (or reply to a song with `.ssong`) again.' }, { quoted: ctx.m }).catch(() => {});
+    }
+  }, PENDING_TTL_MS);
+  entry.timer.unref?.();
+  SSONG_PENDING.set(token, entry);
+}
+
+// The style-choice card: thumbnail header (search only) + song name,
+// exactly two style buttons. Pure — no sends — so the test can verify
+// the card without driving the socket.
+export function buildStyleCard({ token, title, channel, durationText, sourceLabel, thumbnailBuffer }) {
+  const lines = [
+    '╭━━━〔 🎵 STATUS SONG 〕━━━╮',
+    '',
+    `*Title:* \`${cleanText(title, 160) || 'Song'}\``,
+  ];
+  if (channel) lines.push(`*Channel:* \`${cleanText(channel, 70)}\``);
+  if (durationText) lines.push(`*Length:* \`${cleanText(durationText, 20)}\``);
+  if (sourceLabel) lines.push(`*Source:* \`${cleanText(sourceLabel, 80)}\``);
+  lines.push('', '_Pick how to post it:_', '', FOOTER);
+  return {
+    body: lines.join('\n'),
+    rows: [
+      { label: '🎙️ Audio only', description: 'Voice-note status, no image', id: `.ssong pick audio ${token}` },
+      { label: '🖼️ With image', description: 'Video status with image', id: `.ssong pick video ${token}` },
+    ],
+    thumbnailBuffer: thumbnailBuffer || null,
+  };
+}
+
+// Send the card: Button quick replies (2 rows fit), nativeFlow list if
+// they fail, plain-text numbered fallback with the pick commands typed
+// out (the .bconnect pattern). A thumbnail that cannot be pre-uploaded
+// never blocks the buttons — the card sends without the image instead.
+async function sendStyleMenu(ctx, card) {
+  let img = null;
+  if (card.thumbnailBuffer) {
+    try { img = await prepareButtonImage(ctx.sock, card.thumbnailBuffer); }
+    catch (e) { console.log('[SSONG] Thumbnail pre-upload failed, sending buttons without an image:', e?.message || e); }
+  }
+  try {
+    const btn = new Button(ctx.sock).setBody(card.body).setFooter(FOOTER);
+    if (img) btn.setImage(img.url, img);
+    for (const row of card.rows) btn.reply(row.label, row.id);
+    await btn.send(ctx.jid, { quoted: ctx.m });
+    return true;
+  } catch (e) {
+    console.log('[SSONG] Quick-reply buttons failed, falling back to list:', e?.message || e);
+  }
+  try {
+    await ctx.sock.sendMessage(ctx.jid, {
+      text: card.body,
+      footer: FOOTER,
+      nativeFlow: [{
+        text: 'Select a style',
+        sections: [{ title: 'STYLE', rows: card.rows.map((r) => ({
+          title: r.label, id: r.id, rowId: r.id, description: r.description || '',
+        })) }],
+      }],
+    }, { quoted: ctx.m });
+    return true;
+  } catch (e) {
+    console.log('[SSONG] Native list failed, falling back to text:', e?.message || e);
+  }
+  const lines = card.rows.map((r, i) => `${i + 1}. ${r.label} — reply with \`${r.id}\``);
+  await ctx.sock.sendMessage(ctx.jid, { text: `${card.body}\n\n${lines.join('\n')}` }, { quoted: ctx.m });
+  return true;
+}
+
+// Probe an audio buffer's length (ffmpeg -i stderr). Used for the
+// reply-flow card label; the split itself re-probes inside
+// prepareAudioParts so a wrong hint can never mis-split.
+async function probeAudioSeconds(audioBuffer) {
+  try {
+    const ffmpeg = await getFfmpeg();
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-status-probe-'));
+    try {
+      const input = path.join(dir, 'input.audio');
+      await fs.writeFile(input, audioBuffer);
+      return probeDuration((await ffmpegRun(ffmpeg, ['-i', input])).err);
+    } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+  } catch { return 0; }
+}
+
+// Search flow: search, take the FIRST result, show the style card.
+// Nothing is downloaded or uploaded until the owner taps a style.
+async function startSearchFlow(ctx, query, media) {
+  await ctx.sock.sendMessage(ctx.jid, { react: { text: '⏳', key: ctx.m.key } }).catch(() => {});
+  const song = await searchFirstSong(query);
+  const title = song.title + (song.channel ? ' — ' + song.channel : '');
+  let thumbnailBuffer = null;
+  if (song.thumbnail) thumbnailBuffer = await fetchThumbnail(song.thumbnail).catch(() => null);
+  const token = randomBytes(4).toString('hex');
+  const visualMedia = (media?.type === 'image' || media?.type === 'video') ? media : null;
+  storePending(ctx, token, {
+    kind: 'search', jid: ctx.jid, senderKey: sessionKey(ctx),
+    song, title, media: visualMedia,
+  });
+  const card = buildStyleCard({
+    token, title: song.title, channel: song.channel,
+    durationText: song.duration || '', thumbnailBuffer,
+  });
+  await sendStyleMenu(ctx, card);
+}
+
+// Reply flow: the replied audio IS the song. Download it now (so the
+// pending choice holds real audio, not a quoted reference that may go
+// stale), derive its title, show the same style card — no thumbnail,
+// none is faked.
+async function startReplyFlow(ctx, media) {
+  await ctx.sock.sendMessage(ctx.jid, { react: { text: '⏳', key: ctx.m.key } }).catch(() => {});
+  const audioBuffer = await download(media.node, media.downloadType || 'audio');
+  if (isImageBuffer(audioBuffer) || !isAudioBuffer(audioBuffer)) {
+    throw new Error('The replied message is not a valid audio file.');
+  }
+  const title = deriveReplyTitle(media.node);
+  const nodeSeconds = Number(media.node?.seconds) || 0;
+  const seconds = nodeSeconds > 0 ? nodeSeconds : await probeAudioSeconds(audioBuffer);
+  const isVoiceNote = media.node?.ptt === true;
+  const token = randomBytes(4).toString('hex');
+  storePending(ctx, token, {
+    kind: 'reply', jid: ctx.jid, senderKey: sessionKey(ctx),
+    audioBuffer, title, seconds,
+  });
+  const card = buildStyleCard({
+    token, title,
+    sourceLabel: (isVoiceNote ? 'Voice note' : 'Audio') + (seconds > 0 ? ' · ' + formatDuration(seconds) : ''),
+  });
+  await sendStyleMenu(ctx, card);
+}
+
+// The tap: `.ssong pick <audio|video> <token>` — arrives as command
+// text from the button (extractCommandText), so it routes back here
+// as a normal command. The pending entry is CONSUMED before the
+// upload starts, so a double-tap can never upload twice; a failed
+// upload means the choice is gone and the owner re-runs .ssong.
+async function handlePick(ctx, args) {
+  const style = String(args[1] || '').toLowerCase();
+  const token = String(args[2] || '').trim();
+  if ((style !== 'audio' && style !== 'video') || !token) {
+    return ctx.reply('🎵 *STATUS SONG*\n\nPick a style by tapping a button on the song card, or run `.ssong <song name>` (or reply to a song with `.ssong`) again.');
+  }
+  const entry = SSONG_PENDING.get(token);
+  if (!entry) {
+    return ctx.reply('⌛ That song choice expired or is unknown. Run `.ssong <song name>` (or reply to a song with `.ssong`) again to pick a style.');
+  }
+  // A tap from another chat (or another sender) spends nothing and
+  // leaves the entry alone for its own chat. Silent — like the
+  // dispatcher's silent drops for non-owners.
+  if (entry.jid !== ctx.jid || entry.senderKey !== sessionKey(ctx)) return;
+  if (Date.now() > entry.expiresAt) {
+    clearPending(token);
+    return ctx.reply('⌛ That song choice expired. Run `.ssong <song name>` (or reply to a song with `.ssong`) again to pick a style.');
+  }
+  clearPending(token);
+  await uploadPending(ctx, entry, style);
+}
+
+// Upload a consumed pending choice in the picked style.
+// Audience resolution + pre-flight happen HERE (at tap time), not when
+// the card was shown — a 60s-old audience would be stale. The send
+// loop is the batch-31 path verbatim: one send per part for the whole
+// audience, ack-gated, 479 owner-only retry. TITLE RULE: a video
+// part's caption is the plain normal song title on EVERY part — the
+// old "(i/N)" suffix is gone. An audio part carries NO caption (the
+// proto has no caption field for audio).
+async function uploadPending(ctx, entry, style) {
+  const { sock, jid, m, config } = ctx;
+  try {
+    await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
+    const owners = config?.owners || [];
+    const viewers = await getViewers(sock, owners);
+    if (!viewers.length) {
+      throw new Error('No Status audience found yet (no synced contacts or groups). Add the bot to a group or chat with contacts first, then try again.');
+    }
+    // Batch 31: resolve the PN audience to all-LID (unmapped PNs
+    // throw — never a mixed list), then USync pre-flight: zero devices
+    // aborts instead of sending a doomed stanza. This runs at tap time
+    // so a doomed send fails fast. The send carries NO addressing_mode
+    // attribute — the one axis §6 never tried.
+    const { lidList, meLid } = await resolveStatusAudience(sock, viewers);
+    const preflightDevices = await preflightStatusDevices(sock, lidList);
+    console.log(`[UPSTATUS] audience: ${lidList.length} LID viewers, addressing=none, USync devices: ${preflightDevices ? preflightDevices.length : 'unknown (pre-flight errored, ack will decide)'}`);
+    const title = entry.title || '';
+    const caption = title ? { caption: title } : {};
+    let parts;
+    if (style === 'audio') {
+      const audio = entry.kind === 'reply' ? entry.audioBuffer : await downloadSongMp3(entry.song.url);
+      parts = (await prepareAudioParts(audio, entry.seconds || null))
+        .map((p) => ({ ...p, kind: 'audio' }));
+    } else {
+      const audio = entry.kind === 'reply' ? entry.audioBuffer : await downloadSongMp3(entry.song.url);
+      let videoBuffer;
+      let videoSeconds;
+      if (entry.kind === 'search' && entry.media?.type === 'image') {
+        const imageBuffer = await download(entry.media.node, entry.media.downloadType || entry.media.type);
+        ({ buffer: videoBuffer, seconds: videoSeconds } = await makePhotoSongVideo(imageBuffer, audio));
+      } else if (entry.kind === 'search' && entry.media?.type === 'video') {
+        const videoBufferIn = await download(entry.media.node, entry.media.downloadType || entry.media.type);
+        ({ buffer: videoBuffer, seconds: videoSeconds } = await mergeVideoAudio(videoBufferIn, audio));
+      } else {
+        let cover = null;
+        if (entry.kind === 'search' && entry.song.thumbnail) cover = await fetchThumbnail(entry.song.thumbnail).catch(() => null);
+        if (cover) ({ buffer: videoBuffer, seconds: videoSeconds } = await makePhotoSongVideo(cover, audio));
+        else ({ buffer: videoBuffer, seconds: videoSeconds } = await makeColorSongVideo(audio));
+      }
+      parts = (await prepareVideo(videoBuffer, videoSeconds))
+        .map((p) => ({ ...p, kind: 'video' }));
+    }
+    // ONE send for the whole audience per part (the old code sent one
+    // status per 120-person chunk, i.e. duplicate statuses). Only an
+    // EMFILE/ENFILE error splits the audience in halves, and every
+    // send is gated on the server ack — no ack, no success.
+    // 479 (SMAX_INVALID) RETRY (batch 31): on a 479, retry the SAME part
+    // with the all-LID owner-only audience (own LID + owner LIDs): if
+    // that acks, the status IS posted (visible to the owner + in My
+    // Status) and the full audience was the problem. If it also 479s,
+    // the Baileys-side method is exhausted — no fake success.
+    const minimalViewers = await buildOwnerOnlyLidAudience(sock, owners, meLid).catch((e) => {
+      console.log('[UPSTATUS] Owner-only LID audience unresolvable, retry disabled:', e?.message || e);
+      return null;
+    });
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const partPayload = part.kind === 'audio'
+        ? { audio: part.buffer, mimetype: 'audio/ogg; codecs=opus', ptt: true }
+        : {
+            video: part.buffer, mimetype: 'video/mp4', gifPlayback: false,
+            jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,
+            ...caption,
+          };
+      const sendOpts = {
+        usyncDevices: preflightDevices ? preflightDevices.length : null,
+        ...(part.kind === 'audio' ? { backgroundColor: AUDIO_STATUS_BACKGROUND } : {}),
+      };
+      try {
+        await sendStatusPart(sock, partPayload, lidList, sendOpts);
+      } catch (error) {
+        if (error?.ackError === '479' && minimalViewers && lidList.length > minimalViewers.length) {
+          console.log('[UPSTATUS] Full audience rejected (479), retrying owner-only:', minimalViewers.length, 'viewers');
+          try {
+            const retryDevices = await preflightStatusDevices(sock, minimalViewers);
+            await sendStatusPart(sock, partPayload, minimalViewers, {
+              ...sendOpts, usyncDevices: retryDevices ? retryDevices.length : null,
+            });
+            console.log('[UPSTATUS] Owner-only retry acked — status posted to owner + self only; the full audience contains a stale device.');
+          } catch (retryError) {
+            if (retryError?.ackError === '479' || /zero devices/i.test(retryError?.message || '')) {
+              throw new Error('WhatsApp rejected the status upload (server error 479 — stanza validation; the batch-31 all-LID + no-addressing_mode method + owner-only retry also failed, so no Baileys-side fix is left — post from the phone app).');
+            }
+            throw retryError;
+          }
+        } else {
+          throw error;
+        }
+      }
+    }
+    // Success = ✅ react only. Never a success message, never an
+    // audience count, never a quality claim.
+    await sendCompleteReaction(sock, jid, m.key);
+    return;
+  } catch (error) {
+    await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
+    return ctx.reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
+  }
+}
+
 export default {
   name: 'ssong', aliases: ['statussong', 'songstatus'],
-  desc: 'Post a song as a status (first search result, no selection) — photo + song, video + song, or cover + song',
+  desc: 'Post a song as a status — search or reply to a song, then pick audio-only (voice note) or with-image (video)',
   ownerOnly: true,
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo, config } = ctx;
     // Self mode is fully silent for non-owners (the dispatcher also drops
     // these before the plugin runs); never reply here.
     if (!isOwner && !isSudo) return;
+    // The style tap arrives as command text (`.ssong pick <style>
+    // <token>`) — route it before anything else.
+    if (Array.isArray(args) && args[0] === 'pick') return handlePick(ctx, args);
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-    // Args = the SONG name. No song name = usage (the plain HD upload is
-    // .upstatus, a separate plugin — .ssong always needs a song).
+    // No song name: reply to a song/audio uploads THAT song (new,
+    // batch 34); anything else is usage. A query always means search
+    // (a quoted audio is ignored then — the search result is the song).
     const query = titleFrom(args);
-    if (!query) return reply('🎵 *STATUS SONG*\n\n`.ssong <song name>` — the first search result is used, no selection needed.\n\n`.ssong lelena` (reply to a photo) — photo + song\n`.ssong kuddah` (reply to a video) — same video, audio replaced with the song\n`.ssong lelena` (no reply) — song thumbnail cover + song\n\nPlain photo/video status (no song) is `.upstatus` — a separate plugin.');
+    if (!query) {
+      if (media?.type === 'audio') {
+        try { await startReplyFlow(ctx, media); return; }
+        catch (error) {
+          await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
+          return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
+        }
+      }
+      if (media?.type === 'document') return reply('❌ This document is not an image/video/audio. A PDF or other document cannot be uploaded as a status.');
+      return reply('🎵 *STATUS SONG*\n\n`.ssong <song name>` — search a song, then pick a style:\n🎙️ Audio only — voice-note status, no image\n🖼️ With image — video status with image\n\n`.ssong` (reply to a song/audio) — upload THAT song, then pick a style.\n\n`.ssong lelena` (reply to a photo) — photo + song\n`.ssong kuddah` (reply to a video) — same video, audio replaced with the song\n\nPlain photo/video status (no song) is `.upstatus` — a separate plugin.');
+    }
     if (media?.type === 'document') return reply('❌ This document is not an image/video. A PDF or other document cannot be uploaded as a photo/video status.');
     try {
-      await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
-      const owners = config?.owners || [];
-      const viewers = await getViewers(sock, owners);
-      if (!viewers.length) {
-        throw new Error('No Status audience found yet (no synced contacts or groups). Add the bot to a group or chat with contacts first, then try again.');
-      }
-      // Batch 31: resolve the PN audience to all-LID (unmapped PNs
-      // throw — never a mixed list), then USync pre-flight: zero devices
-      // aborts instead of sending a doomed stanza. This runs BEFORE the
-      // song search/download so a doomed send fails fast. The send
-      // carries NO addressing_mode attribute — the one axis §6 never tried.
-      const { lidList, meLid } = await resolveStatusAudience(sock, viewers);
-      const preflightDevices = await preflightStatusDevices(sock, lidList);
-      console.log(`[UPSTATUS] audience: ${lidList.length} LID viewers, addressing=none, USync devices: ${preflightDevices ? preflightDevices.length : 'unknown (pre-flight errored, ack will decide)'}`);
-      let kind = media?.type || null; // 'image' | 'video' | null
-      let mime = media ? String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4')) : 'video/mp4';
-      let title = '';
-      let parts;
-      {
-        // Song flow: search, take the FIRST result, download the mp3,
-        // build a video with it — no selection menu anywhere.
-        const song = await searchFirstSong(query);
-        const audio = await downloadSongMp3(song.url);
-        title = song.title + (song.channel ? ' — ' + song.channel : '');
-        let videoBuffer;
-        let videoSeconds;
-        if (media?.type === 'image') {
-          const imageBuffer = await download(media.node, media.downloadType || media.type);
-          ({ buffer: videoBuffer, seconds: videoSeconds } = await makePhotoSongVideo(imageBuffer, audio));
-        } else if (media?.type === 'video') {
-          const videoBufferIn = await download(media.node, media.downloadType || media.type);
-          ({ buffer: videoBuffer, seconds: videoSeconds } = await mergeVideoAudio(videoBufferIn, audio));
-        } else {
-          let cover = null;
-          if (song.thumbnail) cover = await fetchThumbnail(song.thumbnail).catch(() => null);
-          if (cover) ({ buffer: videoBuffer, seconds: videoSeconds } = await makePhotoSongVideo(cover, audio));
-          else ({ buffer: videoBuffer, seconds: videoSeconds } = await makeColorSongVideo(audio));
-        }
-        kind = 'video';
-        parts = await prepareVideo(videoBuffer, videoSeconds);
-      }
-      const caption = title ? { caption: title } : {};
-      // ONE send for the whole audience per part (the old code sent one
-      // status per 120-person chunk, i.e. duplicate statuses). Only an
-      // EMFILE/ENFILE error splits the audience in halves, and every
-      // send is gated on the server ack — no ack, no success.
-      // 479 (SMAX_INVALID) RETRY (batch 31): on a 479, retry the SAME part
-      // with the all-LID owner-only audience (own LID + owner LIDs): if
-      // that acks, the status IS posted (visible to the owner + in My
-      // Status) and the full audience was the problem. If it also 479s,
-      // the Baileys-side method is exhausted — no fake success.
-      const minimalViewers = await buildOwnerOnlyLidAudience(sock, owners, meLid).catch((e) => {
-        console.log('[UPSTATUS] Owner-only LID audience unresolvable, retry disabled:', e?.message || e);
-        return null;
-      });
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        const partPayload = kind === 'image'
-          ? { image: part.buffer, mimetype: mime, ...caption }
-          : { video: part.buffer, mimetype: 'video/mp4', gifPlayback: false,
-              jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,
-              ...(parts.length > 1 ? { caption: (title ? title + ' ' : '') + '(' + (i + 1) + '/' + parts.length + ')' } : caption) };
-        try {
-          await sendStatusPart(sock, partPayload, lidList, { usyncDevices: preflightDevices ? preflightDevices.length : null });
-        } catch (error) {
-          if (error?.ackError === '479' && minimalViewers && lidList.length > minimalViewers.length) {
-            console.log('[UPSTATUS] Full audience rejected (479), retrying owner-only:', minimalViewers.length, 'viewers');
-            try {
-              const retryDevices = await preflightStatusDevices(sock, minimalViewers);
-              await sendStatusPart(sock, partPayload, minimalViewers, { usyncDevices: retryDevices ? retryDevices.length : null });
-              console.log('[UPSTATUS] Owner-only retry acked — status posted to owner + self only; the full audience contains a stale device.');
-            } catch (retryError) {
-              if (retryError?.ackError === '479' || /zero devices/i.test(retryError?.message || '')) {
-                throw new Error('WhatsApp rejected the status upload (server error 479 — stanza validation; the batch-31 all-LID + no-addressing_mode method + owner-only retry also failed, so no Baileys-side fix is left — post from the phone app).');
-              }
-              throw retryError;
-            }
-          } else {
-            throw error;
-          }
-        }
-      }
-      // Success = ✅ react only. Never a success message, never an
-      // audience count, never a quality claim.
-      await sendCompleteReaction(sock, jid, m.key);
+      await startSearchFlow(ctx, query, media);
       return;
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
