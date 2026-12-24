@@ -10,9 +10,8 @@
 //   .rec-to <owner|chat> — where finished recordings are sent
 //   .recs/.recordings [limit] — list saved recordings on disk
 import { formatCallTime, getVoipRuntime } from '../lib/dnuz-voip.js';
-import { sendNumberedMenu, autorecOptions } from '../lib/call-menus.js';
+import { sendNumberedMenu, autorecOptions, FOOTER } from '../lib/call-menus.js';
 
-const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const shortId = (id) => String(id || '').slice(0, 10);
 
 function needVoip(reply) {

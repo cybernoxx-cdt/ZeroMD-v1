@@ -42,9 +42,9 @@ import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
 import { applySavedAutoStatusState, stopAutoStatus } from './lib/auto-status.js';
 import { autoCallKey, loadAutoCallState, saveAutoCallState, listAutoCallStates, resolveAutoCallFromJson } from './lib/auto-call.js';
 import { loadNoAnswerList, setNoAnswerCache, isNoAnswerNumber, cleanNoAnswerNum, getNoAnswerSet } from './lib/noanswer.js';
-import { resetStatusSenderKeyOnce } from './lib/status-resolve.js';
+import { loadCustomReactStickers, setCustomReactCache } from './lib/custom-react-stickers.js';
 import { shouldSendConnectNotice } from './lib/bconnect.js';
-import { sendCompleteReaction, preloadReactionStickers } from './lib/reaction-stickers.js';
+import { sendResponseSticker, preloadReactionStickers } from './lib/reaction-stickers.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -345,6 +345,13 @@ async function loadSettings() {
     // (an unreadable list means "answer everything").
     try { setNoAnswerCache(await loadNoAnswerList(SESSION_KEY)); } catch (e) {
         console.log('No-answer list load failed (answering all numbers):', e?.message || e);
+    }
+    // Batch 33: custom reaction sticker pool (bot-wide) — the dispatcher
+    // reaction cache is populated at boot and updated on every add/remove,
+    // so the toggle and the gate never disagree within a run. Never throws
+    // (an unreadable pool means complete-only reactions).
+    try { setCustomReactCache(await loadCustomReactStickers()); } catch (e) {
+        console.log('Custom reaction stickers load failed (complete-only reactions):', e?.message || e);
     }
     await saveImageSettings();
     console.log('📞 Auto call:', CALL_ON ? 'ON' : 'OFF');
@@ -677,9 +684,14 @@ async function armAutoHangup(call, file, label, startNow = false, totalDurationM
             // the watchdog at 10 minutes, otherwise longer audio is cut short.
             const fallbackMs = 15 * 60 * 1000;
             const playbackMs = ms > 0 ? ms : fallbackMs;
+            // Batch 32: the adapter ends the call on audio_finished (2s
+            // after the media ends); this watchdog is only the backup for
+            // silent video / a missed audio_finished, so 5s of grace is
+            // enough (was 15s — the Dec 24 .vcall outlived its 21.1s
+            // video by ~15s because of it).
             mediaTimer = setTimeout(() => {
                 void safeHangup(ms > 0 ? 'media duration elapsed' : 'maximum call duration reached');
-            }, playbackMs + 15000);
+            }, playbackMs + 5000);
 
             console.log(`⏱️ ${label}: playback watchdog armed for ${Math.ceil(playbackMs / 1000)}s`);
         } catch (error) {
@@ -980,8 +992,16 @@ async function answerIncoming(voip, sock, callInfo) {
 
         voip.playIncoming(call, prepared.file, isVideo);
         console.log('▶️ Playing incoming call media:', callId, prepared.kind);
-        // Playlist end closes the call; this race is only a watchdog.
-        const watchdogMs = Math.max(30, Number(prepared.duration) || 0) * 1000 + 20000;
+        // Batch 32: the adapter ends the call on audio_finished (2s after
+        // the media ends); this race is only a watchdog for silent media
+        // / a missed audio_finished. (The old comment said "Playlist end
+        // closes the call" — wrong on this path, which never uses a
+        // playlist: accept plays 'silence' and playIncoming swaps media
+        // in via loadAudio/loadVideo.) Known media gets duration + 8s;
+        // unknown duration keeps the 30s floor. Was max(30, duration) +
+        // 20s — the Dec 24 incoming call outlived its 22s audio by ~29s
+        // because of it.
+        const watchdogMs = (Number(prepared.duration) > 0 ? Number(prepared.duration) : 30) * 1000 + 8000;
         await Promise.race([call.waitForEnd(), sleep(watchdogMs)]);
         if (!call._ended) await voip.hangup(callId).catch(() => {});
     } catch (e) {
@@ -1756,7 +1776,7 @@ async function executeCommand(sock, m) {
                     // Reactions are cosmetic: never hold up the next command
                     // while downloading/resizing/uploading an animated sticker.
                     // Plugins that opt out (e.g. .vv) never get one.
-                    if (!activePlugin.noStickerReaction) void sendCompleteReaction(sock, jid, m.key);
+                    if (!activePlugin.noStickerReaction) void sendResponseSticker(sock, jid, m.key);
                     return;
                 }
             } catch (error) {
@@ -1877,7 +1897,7 @@ async function executeCommand(sock, m) {
             // Expensive sticker download/Sharp work starts only after the command
             // handler has completed, so it cannot delay the user's command reply.
             // Plugins that opt out (e.g. .vv) never get a sticker reaction.
-            if (!plugin?.noStickerReaction) setTimeout(() => { void sendCompleteReaction(sock, jid, m.key); }, 1200).unref?.();
+            if (!plugin?.noStickerReaction) setTimeout(() => { void sendResponseSticker(sock, jid, m.key); }, 1200).unref?.();
         }
         return;
     }
@@ -1963,23 +1983,6 @@ async function start() {
     if (starting) return;
     starting = true;
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-
-    // Batch 13 (§6): one-time status sender-key reset — delete the stale
-    // PN-identity sender key for status@broadcast so the next status send
-    // creates a fresh key under the LID identity. Once-only per session
-    // (flag in the settings collection). This runs BEFORE makeWASocket,
-    // so the socket does not exist yet — exactly the "socket stopped"
-    // reset §6 prescribes. Never breaks connect (any failure is logged
-    // and startup continues; the §6 send path still works, just with the
-    // old key until the reset lands on a later boot).
-    try {
-        const reset = await resetStatusSenderKeyOnce({ authState: state, sessionKey: SESSION_KEY, persist: () => saveSession() });
-        if (reset.deleted) console.log(`${SESSION_LABEL} [STATUS-RESET] Deleted stale status sender key; next status send creates a fresh LID-identity key.`);
-        else if (reset.alreadyDone) console.log(`${SESSION_LABEL} [STATUS-RESET] Status sender key already reset; skipping.`);
-        else if (reset.error) console.log(`${SESSION_LABEL} [STATUS-RESET] Reset skipped (${reset.error}).`);
-    } catch (e) {
-        console.log(`${SESSION_LABEL} [STATUS-RESET] Reset failed, continuing:`, e?.message || e);
-    }
 
     // Reserve this WhatsApp identity with the multi-session supervisor BEFORE
     // opening a socket. This prevents two different exports of the same account

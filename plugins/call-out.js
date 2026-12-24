@@ -10,9 +10,8 @@
 // audio <=20 MB, video <=50 MB) instead of the bot's conversion pipeline,
 // exactly like the base. Dnuz ends the call when the media finishes.
 import { getVoipRuntime } from '../lib/dnuz-voip.js';
-import { sendNumberedMenu, callLinkOptions } from '../lib/call-menus.js';
+import { sendNumberedMenu, callLinkOptions, FOOTER } from '../lib/call-menus.js';
 
-const FOOTER = '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 const clean = (n) => String(n || '').replace(/[^0-9]/g, '');
 const isUrl = (s) => /^https?:\/\/\S+$/i.test(String(s || '').trim());
 
