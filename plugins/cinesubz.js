@@ -2,7 +2,7 @@
 import { Button } from '@dnuzi/baileys';
 import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
-import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
+import { sendCineSubzVideo, isUnknownText, sanitizeCineSubzSize, sanitizeCineSubzName, probeCineSubzUrl, formatCineSubzBytes } from '../lib/cinesubz-delivery.js';
 import { sendCarousel, carouselCard } from '../lib/carousel.js';
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const BASE = 'https://mochi-apis.koyeb.app/api/movie/cinesubz';
@@ -722,26 +722,70 @@ async function resolveDirect(option, type = 'episode') {
   const preferred = links.find(x => /direct/i.test(x.type || x.server || '')) || links[0];
   return {
     url: preferred.url,
-    name: data.name || data.title || option.info || option.quality || 'CineSubz Episode',
-    size: data.size || preferred.size || sizeLabel(option),
+    // Alternate links for the one-retry path in deliverSeason/downloadOne.
+    alternates: links.filter(x => x.url !== preferred.url).map(x => x.url),
+    // Batch 42: the API returns the literal string "Unknown" for name/size
+    // on some downloads — sanitize it here so no "Unknown.mp4" or
+    // "Size: Unknown" ever reaches a caption or a filename. An unknown
+    // name falls back to '' — the callers construct a proper name from the
+    // episode/movie context they hold (sendMedia / downloadOne).
+    name: sanitizeCineSubzName(data.name || data.title, ''),
+    size: sanitizeCineSubzSize(data.size || preferred.size, qualityLabel(option)),
     quality: qualityLabel(option)
   };
+}
+function deliveryReason(delivery) {
+  if (!delivery) return 'Failed';
+  if (delivery.tooLarge) return 'File exceeds 2 GB';
+  if (delivery.badLink) return 'Download link did not return a video file';
+  if (delivery.error) return clean(delivery.error.message || 'Failed', 100);
+  return 'WhatsApp upload failed';
 }
 async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSubz Series', posterUrl = '') {
   const epNo = episode.episode_no ?? index + 1;
   const epTitle = clean(episode.title || 'Episode ' + epNo, 90);
-  const baseName = String(media.name || ('Episode ' + epNo)).replace(/\.mp4$/i, '');
+  // A usable API name wins; "Unknown" (or the quality label itself, which
+  // resolveDirect falls back to) is not a filename — construct one from the
+  // series + episode, which is always known here.
+  const stem = String(media?.name || '').replace(/\.mp4$/i, '').trim();
+  const knownName = !isUnknownText(stem) && stem !== String(media?.quality || '').trim() ? stem : '';
+  const constructed = clean(seriesTitle || 'CineSubz Series', 60) + ' - Episode ' + epNo + (epTitle && epTitle !== 'Episode ' + epNo ? ' - ' + clean(epTitle, 60) : '');
+  const baseName = knownName || constructed;
   const fileName = clean(baseName + '.mp4', 150).replace(/[\\/:*?"<>|]/g, '_');
+  // Size: label size first (resolveDirect already sanitized it); when the
+  // data carries no size at all, fall back to the downloaded file's actual
+  // bytes via a best-effort probe — never "Unknown".
+  let sizeText = sanitizeCineSubzSize(media?.size, media?.quality);
+  if (!sizeText && media?.url) {
+    try { sizeText = formatCineSubzBytes((await probeCineSubzUrl(media.url)).bytes); } catch {}
+  }
   const caption = '📺 *' + clean(seriesTitle || 'CineSubz Series', 100) + '*\n' +
     '🎞️ *Episode ' + epNo + ':* ' + epTitle + '\n' +
     '🎥 *Quality:* ' + clean(media.quality, 100) + '\n' +
-    (media.size ? '💾 *Size:* ' + clean(media.size, 40) + '\n' : '') +
+    (sizeText ? '💾 *Size:* ' + clean(sizeText, 40) + '\n' : '') +
     (total > 1 ? '📦 *Episode:* ' + (index + 1) + '/' + total + '\n' : '') +
     FOOTER;
   // Try WhatsApp document delivery first. Large remote files can fail during
   // Baileys upload; preserve a usable download link instead of leaving the
   // user with only the "Preparing" status message.
-  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, posterUrl || imageFrom([episode]));
+  // The delivery result is returned (batch 42): callers must check
+  // delivery.sent — a failed upload is NOT a sent episode.
+  return await sendCineSubzVideo(c.sock, c.jid, c.m, { ...media, size: sizeText || media.size }, fileName, caption, posterUrl || imageFrom([episode]));
+}
+// One episode attempt: resolve (or reuse an alternate link from a previous
+// attempt) + send. Returns { media, delivery }. Throws when the quality is
+// unavailable or the resolve itself fails.
+async function attemptEpisode(c, session, item, quality, i, total, prevMedia = null) {
+  const option = selectEpisodeOption(item, quality);
+  if (!option) throw new Error('selected quality ' + quality.label + ' is not available; skipped to avoid sending a different quality');
+  let media;
+  if (prevMedia?.alternates?.length) {
+    media = { ...prevMedia, url: prevMedia.alternates[0], alternates: prevMedia.alternates.slice(1) };
+  } else {
+    media = await resolveDirect(option, 'episode');
+  }
+  const delivery = await sendMedia(c, media, item.episode, i, total, session.title, imageFrom([item.data, item.episode]));
+  return { media, delivery };
 }
 async function downloadOne(c, session, option) {
   await react(c, '⬇️');
@@ -761,15 +805,28 @@ async function downloadOne(c, session, option) {
     FOOTER
   ];
   await say(c, statusLines.join('\n'));
-  const media = await resolveDirect(option, session.mode === 'movie_quality' ? 'movie' : 'episode');
-  if (session.mode === 'movie_quality') {
-    const fileName = clean(String(media.name || session.title || 'CineSubz Movie').replace(/\.mp4$/i, ''), 150) + '.mp4';
-    const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n' + FOOTER;
-    await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([session.detailData, session.detailData?.details, session.detailData?.movie, session.detailItem]));
-  } else {
-    await sendMedia(c, media, session.episode, 0, 1, session.title, imageFrom([session.detailData, session.detailItem, session.episode]));
+  const type = session.mode === 'movie_quality' ? 'movie' : 'episode';
+  // One attempt + one retry (alternate link first, else a fresh resolve).
+  // Batch 42: a failed upload used to react ⬆️ as if it had sent.
+  const sendOnce = async prevMedia => {
+    const media = prevMedia?.alternates?.length
+      ? { ...prevMedia, url: prevMedia.alternates[0], alternates: prevMedia.alternates.slice(1) }
+      : await resolveDirect(option, type);
+    if (session.mode === 'movie_quality') {
+      const fileName = clean(String(sanitizeCineSubzName(media.name, session.title || 'CineSubz Movie')).replace(/\.mp4$/i, ''), 150) + '.mp4';
+      const caption = '🎬 *' + clean(session.title, 120) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) + '\n' + FOOTER;
+      return { media, delivery: await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, imageFrom([session.detailData, session.detailData?.details, session.detailData?.movie, session.detailItem])) };
+    }
+    return { media, delivery: await sendMedia(c, media, session.episode, 0, 1, session.title, imageFrom([session.detailData, session.detailItem, session.episode])) };
+  };
+  let outcome;
+  try { outcome = await sendOnce(null); } catch (error) { outcome = { media: null, delivery: null, error }; }
+  if (!outcome.delivery?.sent && outcome.delivery?.tooLarge !== true) {
+    try { outcome = await sendOnce(outcome.media); } catch (error) { outcome = { media: outcome.media, delivery: null, error }; }
   }
-  await react(c, '⬆️');
+  // The lib already sent the honest failure text; the react must not claim
+  // success for a file that never arrived.
+  await react(c, outcome.delivery?.sent ? '⬆️' : '⚠️');
 }
 async function mapLimit(items, limit, worker) {
   const output = new Array(items.length);
@@ -801,14 +858,23 @@ async function prepareSeason(c, session, seasonIndex) {
   await react(c, '📦');
   await say(c, '🔎 *Checking available qualities for Season ' + clean(season.season_no, 10) + '…*\n📺 Episodes: *' + season.episodes.length + '*');
   const episodeData = await mapLimit(season.episodes, 4, async episode => {
-    const result = await getEpisodeOptions(episode);
-    return { episode, data: result.data, options: result.options };
+    try {
+      const result = await getEpisodeOptions(episode);
+      return { episode, data: result.data, options: result.options };
+    } catch (error) {
+      // Batch 42: keep the failed episode in the list (with its error) so
+      // the delivery report totals the whole season and names it — the old
+      // code dropped it here, so a missing episode was invisible.
+      return { episode, error: clean(error.message || 'Failed') };
+    }
   });
   const ready = episodeData.filter(x => x && !x.error && x.options.length);
   if (!ready.length) return say(c, '*❌ Could not find download qualities for this season.*');
   const qualities = bulkQualityOptions(ready);
   if (!qualities.length) return say(c, '*❌ No common download quality is available.*');
-  setSession(c, { mode: 'bulk_quality', title: session.title, season, episodeData: ready, failedEpisodes: episodeData.length - ready.length, qualities });
+  // Batch 42: store the FULL episode list (including prepare-time failures)
+  // — deliverSeason totals the whole season and retries the failed lookups.
+  setSession(c, { mode: 'bulk_quality', title: session.title, season, episodeData, failedEpisodes: episodeData.length - ready.length, qualities });
   const lines = ['*╭━━〔 📦 SEASON QUALITY MENU 〕━━╮*', '', bold(session.title), '📺 *Season:* ' + bold(season.season_no), '🎞️ *Episodes ready:* ' + bold(ready.length + '/' + season.episodes.length), '', '*Choose quality for all episodes:*'];
   lines.push(numbered(qualities, q => '🎥 ' + bold(q.label)));
   lines.push('', '↪️ Tap a quality button or reply directly to THIS menu', '⚠️ Files will be sent one by one');
@@ -833,18 +899,37 @@ async function deliverSeason(c, session, quality) {
       return;
     }
     const item = session.episodeData[i];
-    try {
-      const option = selectEpisodeOption(item, quality);
-      if (!option) {
-        failed.push('Episode ' + clean(item.episode.episode_no ?? i + 1, 8) + ': selected quality ' + clean(quality.label, 70) + ' is not available; skipped to avoid sending a different quality');
-      } else {
-        const media = await resolveDirect(option, 'episode');
-        await sendMedia(c, media, item.episode, i, total, session.title, imageFrom([item.data, item.episode]));
-        sent++;
-        await react(c, '📤');
+    const epLabel = 'Episode ' + clean(item.episode.episode_no ?? i + 1, 8);
+    // Prepare-time failure: retry the quality lookup once, here at delivery
+    // time, before giving up on the episode.
+    if (item.error && !item.options?.length) {
+      try {
+        const result = await getEpisodeOptions(item.episode);
+        if (!result.options.length) throw new Error('No download qualities found for this episode');
+        item.options = result.options; item.data = result.data; delete item.error;
+      } catch (error) {
+        failed.push(epLabel + ': could not load qualities (' + clean(error.message || 'Failed', 100) + ')');
+        setSession(c, { ...session, mode: 'bulk_quality', sentSoFar: sent, lastDelivered: i + 1 });
+        if (i < total - 1) await new Promise(resolve => setTimeout(resolve, 1200));
+        continue;
       }
-    } catch (error) {
-      failed.push('Episode ' + clean(item.episode.episode_no ?? i + 1, 8) + ': ' + clean(error.message || 'Failed', 100));
+    }
+    // One attempt + one retry (alternate link first, else a fresh resolve).
+    // Batch 42: the old code counted sent++ unconditionally after
+    // sendMedia(), so a failed upload was reported as sent and the episode
+    // silently never arrived.
+    let outcome;
+    try { outcome = await attemptEpisode(c, session, item, quality, i, total); }
+    catch (error) { outcome = { media: null, delivery: null, error }; }
+    if (!outcome.delivery?.sent && outcome.delivery?.tooLarge !== true) {
+      try { outcome = await attemptEpisode(c, session, item, quality, i, total, outcome.media); }
+      catch (error) { outcome = { media: outcome.media, delivery: null, error }; }
+    }
+    if (outcome.delivery?.sent) {
+      sent++;
+      await react(c, '📤');
+    } else {
+      failed.push(epLabel + ': ' + (outcome.error ? clean(outcome.error.message || 'Failed', 100) : deliveryReason(outcome.delivery)));
     }
     // Persist progress so a cancelled/restarted delivery can resume (P7).
     setSession(c, { ...session, mode: 'bulk_quality', sentSoFar: sent, lastDelivered: i + 1 });

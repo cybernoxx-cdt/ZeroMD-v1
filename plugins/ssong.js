@@ -60,6 +60,7 @@ import { randomBytes } from 'node:crypto';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 import { buildOwnerOnlyLidAudience, preflightStatusDevices, resolveStatusAudience, sendStatusPart } from '../lib/status-send.js';
+import { getStatusAudience } from '../lib/status-audience.js';
 import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { FOOTER } from '../lib/call-menus.js';
 // WhatsApp status video: re-encode to WhatsApp-safe H.264/AAC (max
@@ -95,6 +96,18 @@ async function prepareVideo(buffer, secondsHint) {
     child.once('error', reject);
     child.once('close', code => resolve({ code, err }));
   });
+  // Batch 36: probes keep the FULL stderr. run() truncates to the last
+  // 4000 chars, which drops the Duration line on inputs with many
+  // streams / heavy metadata — a 7s many-streams input then probed as
+  // 90s (the hint fallback) and the part was claimed as 90s for a 7s
+  // file, which the client refuses to play.
+  const probeRun = (args) => new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', d => { err += d.toString(); });
+    child.once('error', reject);
+    child.once('close', code => resolve({ code, err }));
+  });
   // The probe stderr is already captured — reuse it: does the input actually
   // have an audio stream? A silent video must encode video-only (the old
   // code always passed -c:a/-ar, so the auto-inserted audio resampler graph
@@ -107,7 +120,7 @@ async function prepareVideo(buffer, secondsHint) {
   const isFilterError = (err) => /reinitializing filters|Error while filtering|Invalid argument|filter graph/i.test(err);
   const VF = "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2";
   try {
-    const probe = await run(['-i', input]);
+    const probe = await probeRun(['-i', input]);
     const durMatch = probe.err.match(/Duration: (\d+):(\d+):([\d.]+)/);
     const seconds = durMatch
       ? Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
@@ -145,18 +158,30 @@ async function prepareVideo(buffer, secondsHint) {
       const partSeconds = Math.min(STATUS_VIDEO_MAX_SECONDS, seconds - start);
       const enc = await encodePart(output, start, i);
       if (enc.code !== 0) throw new Error('Status video encode failed: ' + enc.err.slice(-200));
-      await run(['-y', '-v', 'error', '-ss', String(start + Math.min(1, partSeconds / 2)), '-i', input,
+      // Batch 36: claim the BUILT file's own duration/dimensions, never
+      // the input probe's — a claimed 90s for a 7s file is what the
+      // client refuses to play ("Couldn't play this video"). A part
+      // whose built file is < 1s is past the end of the source: stop,
+      // never post an empty part. A built file shorter than planned
+      // (by > 0.5s) means the source is exhausted: stop after it.
+      const built = await probeBuiltVideo(output).catch(() => null);
+      const builtSeconds = built && Number.isFinite(built.duration) ? built.duration : null;
+      if (builtSeconds !== null && builtSeconds < 1) break;
+      const claimedSeconds = builtSeconds !== null ? Math.round(builtSeconds) : Math.round(partSeconds);
+      await run(['-y', '-v', 'error', '-ss', String(start + Math.min(1, claimedSeconds / 2)), '-i', input,
         '-frames:v', '1', '-vf', 'scale=270:-2', '-q:v', '5', thumbPath]);
-      const info = await run(['-i', output]);
+      const info = await probeRun(['-i', output]);
       const dim = info.err.match(/Video:.*? (\d{2,5})x(\d{2,5})/);
       parts.push({
         buffer: await fs.readFile(output),
         jpegThumbnail: await fs.readFile(thumbPath).catch(() => undefined),
-        width: dim ? Number(dim[1]) : undefined,
-        height: dim ? Number(dim[2]) : undefined,
-        seconds: Math.round(partSeconds),
+        width: built?.width || (dim ? Number(dim[1]) : undefined),
+        height: built?.height || (dim ? Number(dim[2]) : undefined),
+        seconds: claimedSeconds,
       });
+      if (builtSeconds !== null && builtSeconds < partSeconds - 0.5) break;
     }
+    if (!parts.length) throw new Error('Status video encode produced no playable part.');
     return parts;
   } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
@@ -315,6 +340,77 @@ async function getFfmpeg() {
   if (!ffmpeg) throw new Error('FFmpeg unavailable for status video.');
   return ffmpeg;
 }
+async function getFfprobe() {
+  const mod = await import('ffprobe-static');
+  const ffprobe = mod.default?.path || mod.path;
+  if (!ffprobe) throw new Error('FFprobe unavailable for status video.');
+  return ffprobe;
+}
+// Probe a BUILT status video part (batch 36): duration + dimensions
+// straight from the file that will actually be uploaded, so the
+// claimed `seconds`/width/height can never disagree with the bytes.
+// Returns null when the probe fails — the caller falls back to the
+// planned values, never throws for a probe.
+async function probeBuiltVideo(file) {
+  const ffprobe = await getFfprobe();
+  const out = await new Promise((resolve, reject) => {
+    const child = spawn(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-show_entries', 'stream=codec_type,width,height', '-of', 'json', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout }));
+  });
+  if (out.code !== 0) return null;
+  try {
+    const info = JSON.parse(out.stdout);
+    const video = (info.streams || []).find((s) => s.codec_type === 'video');
+    const duration = Number(info.format?.duration);
+    if (!Number.isFinite(duration)) return null;
+    return { duration, width: video?.width ? Number(video.width) : undefined, height: video?.height ? Number(video.height) : undefined };
+  } catch { return null; }
+}
+// Voice-note status waveform, computed IN THE PLUGIN (batch 36).
+// Why: the library computes the waveform ONLY by spawning bare
+// `ffmpeg` from PATH (utils/media.js getAudioWaveform ->
+// decodeChannel0WithFfmpeg -> spawn('ffmpeg', ...)); on spawn error
+// it resolves undefined and the built audioMessage carries waveform:
+// null. The GitHub Actions runner ships NO ffmpeg (no install step
+// in the workflow), so every audio status left the runner
+// waveform-less and the phone rendered the black "Voice Note"
+// placeholder with no waveform and no duration. The plugin decodes
+// each Opus part with the bot's BUNDLED ffmpeg-static (mono f32le
+// @16kHz) and builds the 64-byte waveform with the library's own
+// algorithm (foundation/audio-samples.js waveformFromSamples,
+// replicated verbatim so the format matches: 64 buckets, mean of
+// abs values, normalised by the max, scaled 0-100, floored).
+// Passing `waveform` + `seconds` in the payload makes the library
+// skip its own computation (message-compose.js:
+// requiresWaveformProcessing is false when waveform is defined) and
+// pass both fields straight through to the audioMessage.
+function waveformFromSamples(rawData, samples = 64) {
+  const blockSize = Math.floor(rawData.length / samples);
+  const filtered = [];
+  for (let i = 0; i < samples; i++) {
+    const blockStart = blockSize * i;
+    let sum = 0;
+    for (let j = 0; j < blockSize; j++) sum += Math.abs(rawData[blockStart + j]);
+    filtered.push(sum / blockSize);
+  }
+  const multiplier = Math.pow(Math.max(...filtered), -1);
+  return new Uint8Array(filtered.map((n) => n * multiplier).map((n) => Math.floor(100 * n)));
+}
+async function computeAudioWaveform(ffmpeg, opusFile) {
+  const pcm = await new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, ['-v', 'error', '-i', opusFile, '-ac', '1', '-ar', '16000', '-f', 'f32le', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks = [];
+    child.stdout.on('data', (d) => chunks.push(d));
+    child.once('error', reject);
+    child.once('close', (code) => (code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error('waveform decode exit ' + code))));
+  });
+  if (!pcm.length || pcm.length % 4 !== 0) throw new Error('waveform decode produced no samples');
+  const samples = new Float32Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.length));
+  return Buffer.from(waveformFromSamples(samples, 64));
+}
 function ffmpegRun(ffmpeg, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -438,7 +534,15 @@ export async function prepareAudioParts(audioBuffer, secondsHint) {
       if (enc.code !== 0) throw new Error('Status audio encode failed: ' + enc.err.slice(-200));
       const buffer = await fs.readFile(output);
       if (buffer.toString('ascii', 0, 4) !== 'OggS') throw new Error('Status audio encode produced a non-Opus file.');
-      parts.push({ buffer, seconds: Math.round(partSeconds), mimetype: 'audio/ogg; codecs=opus', ptt: true });
+      // Batch 36: the waveform the phone renders (see the helper above).
+      // Best-effort — if the decode fails the part still goes out (the
+      // library then tries its own computation, i.e. the old behaviour),
+      // never fail the whole upload for a waveform.
+      const waveform = await computeAudioWaveform(ffmpeg, output).catch((e) => {
+        console.warn('[SSONG] waveform compute failed, sending without:', e?.message || e);
+        return undefined;
+      });
+      parts.push({ buffer, seconds: Math.round(partSeconds), mimetype: 'audio/ogg; codecs=opus', ptt: true, waveform });
     }
     return parts;
   } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
@@ -520,73 +624,9 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('The media file is empty.');
   return buffer;
 }
-const normalizePn = (jid) => {
-  const value = String(jid || '').trim();
-  if (!value) return null;
-  if (/^\d+$/.test(value)) return value + '@s.whatsapp.net';
-  if (!value.endsWith('@s.whatsapp.net')) return null;
-  return value.split(':')[0].split('@')[0] + '@s.whatsapp.net';
-};
-// statusJidList IS the delivery list: omitted/empty = invisible. Build it
-// from every PN we can prove — synced contacts, group participants, the
-// owner numbers (always, so the tester can see the status), and our own
-// JID (so it appears in My Status). The account's real Status privacy
-// list is applied on top: whitelist = only those people, blacklist =
-// everyone except those. The count is never printed anywhere — it is
-// not a guarantee of who can see it (WhatsApp also enforces the
-// account's privacy setting server-side).
-async function getViewers(sock, owners) {
-  const own = normalizePn(sock.user?.id || sock.user?.phoneNumber);
-  const jids = new Set(own ? [own] : []);
-  for (const owner of owners || []) {
-    const pn = normalizePn(owner);
-    if (pn) jids.add(pn);
-  }
-  const source = sock.contacts || sock.store?.contacts || {};
-  const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
-  for (const [jid, contact] of entries) {
-    for (const candidate of [contact?.phoneNumber, contact?.id, contact?.jid, jid]) {
-      const pn = normalizePn(candidate);
-      if (pn) jids.add(pn);
-    }
-  }
-  try {
-    const groups = await sock.groupFetchAllParticipating();
-    for (const group of Object.values(groups || {})) {
-      for (const participant of group?.participants || []) {
-        const pn = normalizePn(participant.phoneNumber || participant.id);
-        if (pn) jids.add(pn);
-      }
-    }
-  } catch (error) {
-    console.warn('[UPSTATUS] Group participant harvest failed:', error?.message || error);
-  }
-  try {
-    const result = await sock.query({
-      tag: 'iq', attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'status' },
-      content: [{ tag: 'privacy', attrs: {} }]
-    });
-    const findList = (node) => {
-      if (!node || typeof node !== 'object') return null;
-      if (node.tag === 'list') return node;
-      for (const child of node.content || []) { const found = findList(child); if (found) return found; }
-      return null;
-    };
-    const list = findList(result);
-    const type = list?.attrs?.type;
-    const listed = new Set((list?.content || []).map(u => normalizePn(u.attrs?.jid)).filter(Boolean));
-    if (type === 'whitelist' && listed.size) {
-      for (const jid of [...jids]) if (jid !== own && !listed.has(jid)) jids.delete(jid);
-      for (const jid of listed) jids.add(jid);
-    } else if (type === 'blacklist') {
-      for (const jid of listed) if (jid !== own) jids.delete(jid);
-    }
-    console.log('[UPSTATUS] Status privacy:', type || 'contacts', '| audience:', jids.size);
-  } catch (error) {
-    console.warn('[UPSTATUS] Status privacy query failed, using harvested audience:', error?.message || error);
-  }
-  return [...jids];
-}
+// Batch 36: the status audience comes from the shared
+// lib/status-audience.js (privacy setting is the authority — see
+// that file). The old local getViewers/normalizePn are deleted.
 
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
@@ -786,7 +826,7 @@ async function uploadPending(ctx, entry, style) {
   try {
     await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
     const owners = config?.owners || [];
-    const viewers = await getViewers(sock, owners);
+    const { audience: viewers } = await getStatusAudience(sock, owners);
     if (!viewers.length) {
       throw new Error('No Status audience found yet (no synced contacts or groups). Add the bot to a group or chat with contacts first, then try again.');
     }
@@ -840,7 +880,7 @@ async function uploadPending(ctx, entry, style) {
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       const partPayload = part.kind === 'audio'
-        ? { audio: part.buffer, mimetype: 'audio/ogg; codecs=opus', ptt: true }
+        ? { audio: part.buffer, mimetype: 'audio/ogg; codecs=opus', ptt: true, waveform: part.waveform, seconds: part.seconds }
         : {
             video: part.buffer, mimetype: 'video/mp4', gifPlayback: false,
             jpegThumbnail: part.jpegThumbnail, width: part.width, height: part.height, seconds: part.seconds,

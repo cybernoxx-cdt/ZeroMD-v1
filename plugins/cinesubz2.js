@@ -1,7 +1,7 @@
 // Zero MD — CineSubz v1.1.0 API plugin
 // Separate command: .cz2 | Does not modify the legacy .cz plugin.
 import { getPluginSessionKey } from '../lib/plugin-session.js';
-import { sendCineSubzVideo } from '../lib/cinesubz-delivery.js';
+import { sendCineSubzVideo, sanitizeCineSubzSize } from '../lib/cinesubz-delivery.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const BASE = 'https://cz-dnuz.vercel.app';
@@ -399,7 +399,9 @@ async function resolveSelected(c, session, selected) {
     direct = directUrlFrom(rootData(body));
   }
   if (!direct) throw new Error('The API did not return a direct MP4 link for the selected quality ' + quality + '.');
-  return { url: direct, quality, size: selected.size || sizeOf(selected), name: clean(session.title || 'CineSubz Video', 100) };
+  // Batch 42: a literal "Unknown" size from the API must never reach the
+  // caption — fall back to the size in the quality label, else ''.
+  return { url: direct, quality, size: sanitizeCineSubzSize(selected.size || sizeOf(selected), selected.quality || qualityName(selected)), name: clean(session.title || 'CineSubz Video', 100) };
 }
 async function sendSelected(c, session, selected) {
   await say(c, '⏳ *' + bold(session.title) + '*\n🎥 Quality: ' + bold(selected.quality) + '\n🔗 Resolving direct MP4 link…');
@@ -407,8 +409,21 @@ async function sendSelected(c, session, selected) {
   const fileName = clean(media.name, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) +
     (media.size ? '\n💾 *Size:* ' + clean(media.size, 50) : '') + '\n' + FOOTER;
-  await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, session.detailPoster || posterFrom(session));
-  await react(c, '⬆️');
+  // Batch 42: the old code reacted ⬆️ even when the upload failed — the lib
+  // already sent the honest failure text, so the react must match the result.
+  const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, session.detailPoster || posterFrom(session));
+  await react(c, delivery.sent ? '⬆️' : '⚠️');
+  return delivery;
+}
+// One season-episode attempt: resolve + send. Batch 42 retry target.
+async function attemptEpisodeDelivery(c, session, entry, quality) {
+  const exact = entry.qualities.find(item => qualityKey(item) === qualityKey(quality));
+  if (!exact) throw new Error('Selected quality is unavailable; no downgrade made.');
+  const episodeSession = { title: session.title + ' — S' + session.season.number + 'E' + entry.episode.number, sourceUrl: exact.url || entry.episode.url };
+  const media = await resolveSelected(c, episodeSession, exact);
+  const filename = clean(episodeSession.title, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
+  const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, filename, '📺 *' + clean(session.title, 120) + '*\n🎞️ Episode: ' + clean(entry.episode.number, 8) + '\n🎥 Quality: ' + clean(media.quality, 80) + '\n' + FOOTER, session.detailPoster || posterFrom(entry.episode));
+  return delivery;
 }
 async function prepareSeason(c, session, season) {
   const list = season.episodes;
@@ -435,18 +450,21 @@ async function deliverSeason(c, session, quality) {
   const failed = [];
   await say(c, '📦 *Season ' + clean(session.season.number, 8) + ' delivery starting…*\n🎥 Quality: ' + bold(quality.quality) + '\n📺 Episodes: ' + session.prepared.length);
   for (const entry of session.prepared) {
-    try {
-      const exact = entry.qualities.find(item => qualityKey(item) === qualityKey(quality));
-      if (!exact) throw new Error('Selected quality is unavailable; no downgrade made.');
-      const episodeSession = { title: session.title + ' — S' + session.season.number + 'E' + entry.episode.number, sourceUrl: exact.url || entry.episode.url };
-      const media = await resolveSelected(c, episodeSession, exact);
-      const filename = clean(episodeSession.title, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
-      const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, filename, '📺 *' + clean(session.title, 120) + '*\n🎞️ Episode: ' + clean(entry.episode.number, 8) + '\n🎥 Quality: ' + clean(media.quality, 80) + '\n' + FOOTER, session.detailPoster || posterFrom(entry.episode));
-      if (delivery.sent) sent++;
-      else failed.push('E' + entry.episode.number + ': ' + (delivery.tooLarge ? 'File exceeds 2 GB' : 'WhatsApp upload failed'));
-    } catch (error) {
-      failed.push('E' + entry.episode.number + ': ' + clean(error.message, 120));
+    // Batch 42: one attempt + one retry of the WHOLE attempt (resolve +
+    // send); a too-large file is never retried.
+    let delivery = null, lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        delivery = await attemptEpisodeDelivery(c, session, entry, quality);
+        if (delivery.sent || delivery.tooLarge) break;
+      } catch (error) {
+        lastError = error;
+        delivery = null;
+      }
     }
+    if (delivery?.sent) sent++;
+    else if (delivery) failed.push('E' + entry.episode.number + ': ' + (delivery.tooLarge ? 'File exceeds 2 GB' : delivery.badLink ? 'Download link did not return a video file' : 'WhatsApp upload failed'));
+    else failed.push('E' + entry.episode.number + ': ' + clean(lastError?.message || 'Failed', 120));
   }
   const report = ['*📦 SEASON DELIVERY REPORT*', '🎥 Quality: ' + bold(quality.quality), '✅ Sent: ' + sent + '/' + session.prepared.length];
   if (failed.length) report.push('❌ Failed: ' + failed.length, ...failed.slice(0, 12).map(x => '• ' + x));

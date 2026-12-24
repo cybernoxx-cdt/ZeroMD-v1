@@ -1,9 +1,14 @@
-// Zero MD — Facebook video download (ShaggyTech social API).
+// Zero MD — Facebook video download (DARK-KNIGHT API).
 //
 // .fb <facebook video URL> → detail card → four direct options:
 //                             SD / HD / Audio / Voice Note (one card, one tap).
 //                             Audio + Voice Note extract the track from the
 //                             best quality (HD when available) via ffmpeg.
+//
+// API: DK `facebook` v1 primary (HD 720p + SD 360p, no key) with DK
+// `facebookv3` fallback (same qualities, real title/metadata). Both
+// live-verified Dec 24, 2026 with a real public video. The old Shaggy
+// API is gone (401 without a key, broken with it) — batch 40 removed it.
 //
 // SECOND-TAP SAFE BY DESIGN (see SECOND-TAP-AUDIT.md): one stable flowId per
 // flow, created once at fetch and kept across every stage transition. Flow
@@ -22,8 +27,7 @@ import { spawn } from 'node:child_process';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
-const API_BASE = 'https://free.shaggytech.online/api/proxy/v1/social';
-const API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
+const API_BASE = 'https://my-d-k-x-apis-web.netlify.app/api/download';
 const TTL = 30 * 60 * 1000;
 const MAX_BYTES = 120 * 1024 * 1024;
 const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
@@ -234,8 +238,24 @@ async function cachedVideo(ctx, flow, quality) {
   const item = flow.item;
   const variant = item.variants.find(v => v.quality === quality);
   if (!variant) throw new Error('Invalid quality selection.');
-  const media = await downloadMedia(variant.url, 'video');
-  entry.video = media.buffer;
+  try {
+    const media = await downloadMedia(variant.url, 'video');
+    entry.video = media.buffer;
+  } catch (e) {
+    // Primary (v1) links are snapcdn token links — one can go stale
+    // between the card and the tap. Retry once via the v3 fallback and
+    // keep the fresh link, so later taps use it too. Only a dead link or
+    // a failed fetch retries — a limit/validation error fails straight.
+    const retryable = /Media host HTTP [45]\d\d|fetch failed|terminated|aborted|timed out|ECONN/i.test(e?.message || '');
+    if (item.source === 'facebookv3' || !item.url || !retryable) throw e;
+    const fresh = parseResult(await api('facebookv3', { url: item.url }), item.url, 'facebookv3');
+    const freshVariant = fresh.variants.find(v => v.quality === quality);
+    if (!freshVariant) throw e;
+    const media = await downloadMedia(freshVariant.url, 'video');
+    entry.video = media.buffer;
+    variant.url = freshVariant.url;
+    item.source = 'facebookv3';
+  }
   persistCache(ctx, flow);
   return entry.video;
 }
@@ -250,21 +270,60 @@ async function cachedAudio(ctx, flow, quality) {
 }
 
 async function api(endpoint, params) {
-  if (!API_KEY) throw new Error('The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
   const url = new URL(API_BASE + '/' + endpoint);
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  url.searchParams.set('api_key', API_KEY);
   const response = await fetch(url, {
     headers: { accept: 'application/json', 'user-agent': 'Zero-MD/1.0' },
     redirect: 'follow',
     signal: AbortSignal.timeout(60000)
   });
-  if (!response.ok) throw new Error('ShaggyTech API HTTP ' + response.status);
+  if (!response.ok) throw new Error('DARK-KNIGHT API HTTP ' + response.status);
   const data = await response.json().catch(() => null);
   if (!data || data.success === false || data.status === false) {
     throw new Error(clean(data?.message || data?.error || data?.result?.error || 'API request failed', 220));
   }
   return data;
+}
+
+// Duration comes back in three shapes across the DK endpoints: seconds
+// (number), '124s', or 'M:SS' ('2:04'). Normalise all three to seconds.
+function parseDuration(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.round(value));
+  const s = String(value || '').trim();
+  if (!s) return 0;
+  const secMatch = s.match(/^(\d+(?:\.\d+)?)\s*s$/i);
+  if (secMatch) return Math.round(Number(secMatch[1]));
+  const parts = s.split(':').map(Number);
+  if (parts.length >= 2 && parts.every(n => Number.isFinite(n))) {
+    return parts.reduce((acc, n) => acc * 60 + n, 0);
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+
+// Map a DK quality label to the plugin's 'HD' / 'SD' (anything else —
+// e.g. v3's Mp3 audio link — is not a video variant and is dropped).
+function normQuality(v) {
+  const q = String(v?.quality || '').toLowerCase();
+  const t = String(v?.type || '').toLowerCase();
+  if (t === 'hd' || /720p/.test(q) || q.includes('(hd)')) return 'HD';
+  if (t === 'sd' || /360p/.test(q) || q.includes('(sd)')) return 'SD';
+  return '';
+}
+
+// Fetch from v1, fall back to v3 when v1 errors OR answers with no
+// downloadable video (a 200 with result:null is still a miss).
+async function fetchFacebook(input) {
+  let lastError = null;
+  for (const endpoint of ['facebook', 'facebookv3']) {
+    try {
+      const data = await api(endpoint, { url: input });
+      const item = parseResult(data, input, endpoint);
+      if (item.variants.length) return item;
+      lastError = new Error('No downloadable video found for this link.');
+    } catch (e) { lastError = e; }
+  }
+  throw lastError || new Error('Facebook download failed');
 }
 
 function isFacebookUrl(value) {
@@ -283,19 +342,27 @@ const fbHelpText = (ctx) => [
   '> ✦ Zero MD'
 ].join('\n');
 
-function parseResult(payload) {
+function parseResult(payload, sourceUrl = '', source = '') {
   const r = payload?.result || {};
   if (r.ok === false || r.error) throw new Error(clean(r.error || 'Facebook download failed', 220));
-  const variants = (Array.isArray(r.variants) ? r.variants : [])
-    .filter(v => v && typeof v.url === 'string' && /^https:\/\//i.test(v.url) && (v.kind === 'video' || !v.kind))
-    .map(v => ({ quality: String(v.quality || 'SD').toUpperCase(), url: v.url }))
+  // v1: result.videos[] {quality: '720p (HD)' | '360p (SD)', url}
+  // v3: result.downloads.links[] {quality: '720p' | '360p' | 'Mp3', type, url}
+  const raw = [
+    ...(Array.isArray(r.videos) ? r.videos : []),
+    ...(Array.isArray(r.downloads?.links) ? r.downloads.links : [])
+  ];
+  const variants = raw
+    .map(v => ({ quality: normQuality(v), url: v?.url }))
+    .filter(v => v.quality && typeof v.url === 'string' && /^https:\/\//i.test(v.url))
     .filter((v, i, arr) => arr.findIndex(x => x.quality === v.quality) === i);
+  const meta = r.metadata || {};
   return {
-    title: clean(r.title || 'Facebook Video', 160),
-    uploader: clean(r.uploader || 'Facebook', 70),
-    durationSec: Number(r.duration) || 0,
-    thumbnail: typeof r.thumbnail === 'string' && /^https:\/\//i.test(r.thumbnail) ? r.thumbnail : '',
-    url: typeof r.sourceUrl === 'string' && /^https:\/\//i.test(r.sourceUrl) ? r.sourceUrl : '',
+    title: clean(r.title || meta.title || 'Facebook Video', 160),
+    uploader: clean(meta.author || r.uploader || 'Facebook', 70),
+    durationSec: parseDuration(r.duration ?? meta.duration),
+    thumbnail: typeof (r.image || r.downloads?.thumbnail) === 'string' && /^https:\/\//i.test(r.image || r.downloads?.thumbnail) ? (r.image || r.downloads.thumbnail) : '',
+    url: typeof sourceUrl === 'string' && /^https:\/\//i.test(sourceUrl) ? sourceUrl : '',
+    source,
     variants
   };
 }
@@ -397,12 +464,10 @@ const facebookPlugin = {
   async run(ctx) {
     const input = clean(ctx.text, 240);
     if (!input) return ctx.reply(fbHelpText(ctx));
-    if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
     if (!isFacebookUrl(input)) return ctx.reply('❌ Please provide a valid Facebook video URL.');
     try {
       await react(ctx, '🔎');
-      const data = await api('fb', { url: input });
-      const item = parseResult(data);
+      const item = await fetchFacebook(input);
       if (!item.variants.length) return ctx.reply('❌ *No downloadable video found for this link.*');
       const flow = setSession(ctx, { stage: 'detail', item, quality: null });
       return detailCard(ctx, flow);
@@ -452,5 +517,7 @@ const facebookPlugin = {
     }
   }
 };
+
+export { parseResult, parseDuration, fetchFacebook };
 
 export default facebookPlugin;
