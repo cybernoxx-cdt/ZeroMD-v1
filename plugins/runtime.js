@@ -6,6 +6,7 @@ export default {
     name: 'runtime',
     aliases: ['uptime'],
     desc: 'Show how long the bot has been running',
+    category: 'general',
     ownerOnly: false,
 
     async run({ reply, config }) {

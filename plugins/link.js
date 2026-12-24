@@ -63,6 +63,7 @@ export default {
     name: 'link',
     aliases: ['uploadlink'],
     desc: 'Upload replied media to DNUZ and return a public URL',
+    category: 'tools',
     ownerOnly: true,
 
     async run(ctx) {

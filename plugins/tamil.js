@@ -689,7 +689,7 @@ export default {
   name: 'tamil',
   aliases: ['tmovie', 'tamilmovie'],
   desc: 'Search Tamil movies and download them by quality',
-  category: 'download',
+  category: 'movie',
   ownerOnly: false,
   hidden: false,
 

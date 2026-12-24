@@ -304,7 +304,7 @@ export default {
   name: 'sinhalasub',
   aliases: ['slmovie', 'slmovies', 'sinhalamovie', 'submovie'],
   desc: 'Search SinhalaSub movies and choose download quality',
-  category: 'download',
+  category: 'movie',
   ownerOnly: false,
   async run(ctx) { await search(ctx); },
   async onMessage(ctx) { return onMessage(ctx); }

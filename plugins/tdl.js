@@ -330,7 +330,7 @@ const AUDIO_MEDIA_MAX = 16 * 1024 * 1024;
 export default {
   name: 'tdl',
   aliases: ['telegramdl', 'tgdl'],
-  category: 'download',
+  category: 'social',
   ownerOnly: false,
   desc: 'Download a Telegram post file (image, video, audio or document, up to 2 GB)',
   async run(ctx) {

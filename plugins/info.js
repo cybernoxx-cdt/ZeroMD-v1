@@ -6,6 +6,7 @@ export default {
     name: 'info',
     aliases: ['botinfo', 'status'],
     desc: 'View bot and server information',
+    category: 'general',
     ownerOnly: false,
 
     async run({ reply, config, prefix, state, isOwner }) {

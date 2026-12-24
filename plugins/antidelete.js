@@ -373,6 +373,7 @@ export default {
   name: 'antidelete',
   aliases: ['antidel'],
   desc: 'Cache incoming messages and report deleted messages to the connected account',
+  category: 'owner',
   ownerOnly: true,
 
   async run({ args, reply, prefix, isOwner }) {

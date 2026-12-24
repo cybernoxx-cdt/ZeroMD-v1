@@ -141,6 +141,7 @@ export default {
     name: 'check',
     aliases: ['bancheck', 'numcheck', 'checkban'],
     desc: 'Check if a WhatsApp number is banned',
+    category: 'tools',
     ownerOnly: true,
 
     async run({ sock, m, text, reply, prefix, config }) {

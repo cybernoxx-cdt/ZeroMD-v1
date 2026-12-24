@@ -64,6 +64,7 @@ const ownerPlugin = {
     name: 'owner',
     aliases: ['creator'],
     desc: 'Show owner contact and quick actions',
+    category: 'general',
     ownerOnly: true,
 
     async run({ sock, jid, m, config, prefix }) {

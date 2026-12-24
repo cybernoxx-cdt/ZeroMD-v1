@@ -226,6 +226,7 @@ export default {
     name: 'alive',
     aliases: ['online', 'bot'],
     desc: 'Show Zero MD online status',
+    category: 'general',
     ownerOnly: false,
 
     async run({ sock, jid, m, config, prefix, state }) {

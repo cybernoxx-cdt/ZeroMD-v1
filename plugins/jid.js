@@ -3,6 +3,7 @@ export default {
     name: 'jid',
     aliases: ['myjid'],
     desc: 'Show this chat JID and your sender JID',
+    category: 'general',
     ownerOnly: false,
     async run({ reply, m, jid }) {
         const key = m?.key || {};

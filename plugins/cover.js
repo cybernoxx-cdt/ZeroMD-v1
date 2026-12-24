@@ -114,7 +114,7 @@ async function makeCoverImage(imageBuffer) {
 export default {
   name: 'cover', aliases: ['coverphoto', 'bizcover'],
   desc: 'Set the WhatsApp Business cover photo (no crop, full cover)',
-  category: 'business',
+  category: 'general',
   ownerOnly: true,
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;

@@ -925,6 +925,7 @@ async function uploadPending(ctx, entry, style) {
 export default {
   name: 'ssong', aliases: ['statussong', 'songstatus'],
   desc: 'Post a song as a status — search or reply to a song, then pick audio-only (voice note) or with-image (video)',
+  category: 'media',
   ownerOnly: true,
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo, config } = ctx;

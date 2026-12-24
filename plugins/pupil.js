@@ -1107,7 +1107,7 @@ async function plainReply(c, text) {
 export default {
   name: 'pupil',
   aliases: ['pupilvideo', 'pv'],
-  category: 'download',
+  category: 'movie',
   ownerOnly: false,
   desc: 'PupilVideo Sinhala dubbed movies: search carousel, quality picker, video document delivery',
   async onMessage(context) { return plainReply(context, context.text); },

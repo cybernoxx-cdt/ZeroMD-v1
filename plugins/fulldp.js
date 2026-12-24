@@ -13,6 +13,7 @@ export default {
     name: 'setpp',
     aliases: ['fullpp', 'fullprofile'],
     desc: 'Set bot profile picture without cropping',
+    category: 'owner',
     ownerOnly: true,
 
     async run({ sock, m, jid, prefix, isOwner }) {

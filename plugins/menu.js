@@ -166,22 +166,24 @@ export async function getMenuVoiceAudio() {
 }
 // ── end smart random voice notes ──
 
-const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools', 'adult18'];
+const ORDER = ['call', 'movie', 'social', 'media', 'ai', 'fun', 'games', 'general', 'group', 'owner', 'search', 'tools', 'adult18'];
 const LABELS = {
   call: '📞 Call Control',
+  movie: '🎬 Movies',
+  social: '📱 Social Media Download',
+  media: '🎧 Media & Audio',
   ai: '🤖 AI & Chat',
-  download: '🎬 Movies & Downloads',
   fun: '🎭 Fun & Stickers',
+  games: '🎮 Games',
   general: '📌 General',
   group: '👥 Group Management',
-  media: '🎧 Media & Audio',
   owner: '👑 Owner Controls',
   search: '🔎 Search',
   tools: '🛠️ Tools',
   'adult18': '🔞 ADULT 18+'
 };
 const ALIASES = {
-  chatbot: 'ai', movie: 'download', movies: 'download', downloader: 'download',
+  chatbot: 'ai', movies: 'movie',
   groups: 'group', admin: 'group', moderation: 'group',
   settings: 'owner', audio: 'media', sticker: 'fun', tool: 'tools',
   utility: 'tools', utilities: 'tools', voip: 'call', main: 'general', info: 'general'
@@ -195,12 +197,14 @@ function categoryOf(plugin) {
   const name = String(plugin.name || '').toLowerCase();
   if (/call|vcall|acall/.test(name)) return 'call';
   if (/gemini|deepseek|\bai\b/.test(name)) return 'ai';
-  if (/movie|cinesubz|sinhalasub|modapk|video|yt/.test(name)) return 'download';
+  if (/movie|cinesubz|sinhalasub|baiscope|sinhalacartoon/.test(name)) return 'movie';
+  if (/tiktok|instagram|threads|facebook|aiodl|tdl/.test(name)) return 'social';
   if (/group|kick|hidetag|antilink/.test(name)) return 'group';
   if (/owner|restart|offline|settings|sudo/.test(name)) return 'owner';
   if (/search|pinterest|npm/.test(name)) return 'search';
-  if (/sticker|saudio|sa2/.test(name)) return 'fun';
-  if (/convert|audio|voice|media|tourl|link|tts|sinhala/.test(name)) return 'media';
+  if (/sticker|saudio|sa2|addreact|delreact|reactlist/.test(name)) return 'fun';
+  if (/game|dino|flappy|snake|stack|jet|pingpong|tictactoe|cricket|fakeff/.test(name)) return 'games';
+  if (/convert|audio|voice|media|tourl|tts|sinhala|song|video|^yt$/.test(name)) return 'media';
   return 'general';
 }
 const clean = value => String(value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();

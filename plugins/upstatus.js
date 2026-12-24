@@ -235,6 +235,7 @@ function titleFrom(args) {
 export default {
   name: 'upstatus', aliases: ['ups', 'statusup'],
   desc: 'Upload a replied photo/video to WhatsApp Status with a title',
+  category: 'media',
   ownerOnly: true,
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo, config } = ctx;

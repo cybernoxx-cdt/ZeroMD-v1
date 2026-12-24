@@ -81,6 +81,7 @@ export default {
   aliases: ['callmedia'],
   ownerOnly: true,
   desc: 'Prepare latest local audio/video media for .acall and .vcall',
+  category: 'tools',
   async run(ctx) {
     // View Once media must never be saved as reusable call media (C5).
     if (containsViewOnce(ctx.m.message)) return ctx.reply('🔒 .tourl save is not supported for View Once media. Ask the sender to share it again as normal media.');

@@ -186,6 +186,7 @@ export default {
   name: 'forward',
   aliases: ['fw', 'fo'],
   desc: 'Forward a replied message to one or more WhatsApp JIDs',
+  category: 'tools',
   ownerOnly: true,
 
   async run({ sock, jid, m, args, reply, isOwner }) {

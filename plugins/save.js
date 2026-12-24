@@ -47,6 +47,7 @@ export default {
   name: 'save',
   aliases: ['savestatus'],
   desc: 'Save a replied-to WhatsApp status to the bot inbox',
+  category: 'media',
   ownerOnly: true,
   async run(ctx) {
     const context = contextOf(ctx.m?.message);

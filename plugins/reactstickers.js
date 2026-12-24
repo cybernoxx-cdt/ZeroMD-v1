@@ -110,6 +110,7 @@ const addreact = {
     aliases: ['addrcs'],
     ownerOnly: true,
     desc: 'Reply to a sticker to add it to the bot reaction pool (max 5)',
+    category: 'fun',
     async run(ctx) {
         const list = getCustomReactStickers();
         const usage = `*Usage:* reply to a sticker with \`.addreact\`\n\n_Only stickers go in the pool — photos, videos and text can't join._\n\n${formatList(list)}`;
@@ -163,6 +164,7 @@ const reactlist = {
     aliases: ['listrcs'],
     ownerOnly: true,
     desc: 'Show the custom reaction sticker pool (max 5)',
+    category: 'fun',
     async run(ctx) {
         return ctx.reply(card(formatList(getCustomReactStickers())));
     },
@@ -173,6 +175,7 @@ const delreact = {
     aliases: ['delrcs'],
     ownerOnly: true,
     desc: 'Remove a custom reaction sticker by slot number (.delreact <n>|all)',
+    category: 'fun',
     async run(ctx) {
         const list = getCustomReactStickers();
         const arg = String(ctx.args?.[0] || '').toLowerCase();

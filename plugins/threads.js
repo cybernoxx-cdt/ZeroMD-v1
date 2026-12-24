@@ -581,7 +581,7 @@ export default {
   name: 'threads',
   aliases: ['thdl'],
   desc: 'Download photos and videos from a Threads post in best quality',
-  category: 'movie',
+  category: 'social',
   ownerOnly: false,
   hidden: false,
 

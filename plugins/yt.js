@@ -561,7 +561,7 @@ const ytPlugin = {
   name: 'yt',
   aliases: ['youtube', 'ytdl', 'ytsearch'],
   desc: 'Search YouTube and download audio or video with buttons',
-  category: 'download',
+  category: 'media',
   ownerOnly: false,
 
   async run(ctx) {
@@ -712,7 +712,7 @@ export default [
     name: 'song',
     aliases: ['mp3', 'ytaudio', 'play'],
     desc: 'Download a song directly as MP3 by name or YouTube URL',
-    category: 'download',
+    category: 'media',
     ownerOnly: false,
     async run(ctx) { return directDownload(ctx, clean(ctx.text, 240), 'audio'); }
   },
@@ -720,7 +720,7 @@ export default [
     name: 'video',
     aliases: ['mp4', 'ytvideo'],
     desc: 'Download a video directly as MP4 by name or YouTube URL',
-    category: 'download',
+    category: 'media',
     ownerOnly: false,
     async run(ctx) { return directDownload(ctx, clean(ctx.text, 240), 'video'); }
   }

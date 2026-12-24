@@ -458,7 +458,7 @@ const facebookPlugin = {
   name: 'fb',
   aliases: ['facebook', 'fbdl'],
   desc: 'Download a Facebook video — SD, HD, Audio or Voice Note, straight from one card',
-  category: 'download',
+  category: 'social',
   ownerOnly: false,
 
   async run(ctx) {

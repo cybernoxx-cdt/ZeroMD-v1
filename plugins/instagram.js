@@ -493,7 +493,7 @@ const instagramPlugin = {
   name: 'instagram',
   aliases: ['ig', 'igdl', 'insta'],
   desc: 'Download an Instagram reel or photo as video, audio, voice note, photo or document',
-  category: 'download',
+  category: 'social',
   ownerOnly: false,
 
   async run(ctx) {

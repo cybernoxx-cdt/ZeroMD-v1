@@ -23,6 +23,7 @@ export default {
     name: 'privacy',
     aliases: ['priv'],
     desc: 'Manage WhatsApp privacy settings / report spam',
+    category: 'owner',
     ownerOnly: true,
 
     async run({ args, reply, prefix, sock, config }) {

@@ -442,15 +442,15 @@ function limitText(fileName, sizeBytes, directUrl) {
 // the link may be an expired token — re-fetch the API fresh once and
 // retry the SAME quality on the fresh link. LIMIT_OVER is never retried:
 // the file is genuinely too big, a fresh link has the same size.
-async function downloadOption(flow, option, onProgress) {
+async function downloadOption(flow, option) {
   try {
-    return await downloadWithRetry(option.url, { onProgress, allowPrivate: isLoopbackUrl(option.url) });
+    return await downloadWithRetry(option.url, { allowPrivate: isLoopbackUrl(option.url) });
   } catch (e) {
     if (e?.message === 'LIMIT_OVER' || e?.declared) throw e;
     const fresh = await resolveOptions(flow.platform, flow.sourceUrl);
     const freshOption = matchFreshOption(fresh.options, option);
     if (!freshOption || freshOption.url === option.url) throw e;
-    return await downloadWithRetry(freshOption.url, { onProgress, allowPrivate: isLoopbackUrl(freshOption.url) });
+    return await downloadWithRetry(freshOption.url, { allowPrivate: isLoopbackUrl(freshOption.url) });
   }
 }
 async function sendFile(c, flow, option, dl) {
@@ -476,36 +476,23 @@ async function sendFile(c, flow, option, dl) {
   }
   return { fileName, size: dl.size };
 }
+// Batch 46 (Dec 24 user order): NO Downloading status message, NO
+// progress bar, NO "Done" text. The download runs silently after a
+// quality tap; completion is the Complete sticker react ONLY (react '✅'
+// routes to sendCompleteReaction, batch 17). Failures still get an honest
+// error TEXT reply — there is no status message to edit any more.
 async function deliverOption(c, flow, number) {
   const option = flow.options[number - 1];
   if (!option) {
     await c.reply('*❌ Invalid quality selection.*\n\n_Tap a quality button, or reply with the quality number._');
     return;
   }
-  const statusMsg = await c.reply('⏳ *Downloading…*\n\n`' + clean(option.label, 40) + '`\n\n' + FOOTER);
-  const editStatus = (text) => c.sock.sendMessage(c.jid, { text }, { edit: statusMsg.key }).catch(() => {});
-  let lastEditAt = 0;
-  let lastPct = -1;
-  const onProgress = (seen, totalBytes, startedAt) => {
-    const now = Date.now();
-    const pct = totalBytes ? Math.min(100, Math.round((seen / totalBytes) * 100)) : -1;
-    const due = totalBytes
-      ? (now - lastEditAt >= 5000 && pct - lastPct >= 5)
-      : (now - lastEditAt >= 5000);
-    if (!due) return;
-    lastEditAt = now; lastPct = pct;
-    const bar = totalBytes
-      ? '`' + '█'.repeat(Math.round(pct / 10)) + '░'.repeat(10 - Math.round(pct / 10)) + ' ' + pct + '%`\n`' + formatBytes(seen) + ' / ' + formatBytes(totalBytes) + '`'
-      : '`' + formatBytes(seen) + '` downloaded';
-    void editStatus('⬇️ *Downloading…* (`' + clean(option.label, 40) + '`)\n\n' + bar);
-  };
   let tmpPath = null;
   try {
     await react(c, '⏳');
-    const dl = await downloadOption(flow, option, onProgress);
+    const dl = await downloadOption(flow, option);
     tmpPath = dl.path;
-    const sent = await sendFile(c, flow, option, dl);
-    await editStatus('✅ *Done* — `' + clean(sent.fileName, 80) + '` (`' + formatBytes(sent.size) + '`)');
+    await sendFile(c, flow, option, dl);
     await react(c, '✅');
   } catch (e) {
     console.error('[AIODL DOWNLOAD]', e?.stack || e);
@@ -514,10 +501,10 @@ async function deliverOption(c, flow, number) {
       const sizeBytes = Number(e.declared) || 0;
       const base = flow.title || (PLATFORM_LABEL[flow.platform] || 'Download') + ' Video';
       const fileName = sanitizeFileName(base + ' (' + option.label + ').mp4', 'download.mp4');
-      await editStatus(limitText(fileName, sizeBytes, option.url));
+      await c.reply(limitText(fileName, sizeBytes, option.url));
       return;
     }
-    await editStatus('❌ *Download failed*\n' + clean(e?.message || 'Unknown error', 220));
+    await c.reply('❌ *Download failed*\n' + clean(e?.message || 'Unknown error', 220));
   } finally {
     if (tmpPath) await fsp.unlink(tmpPath).catch(() => {});
   }
@@ -644,7 +631,7 @@ export default {
   name: 'aiodl',
   aliases: [],
   desc: 'Download a Facebook, TikTok, X or Instagram video, audio or image — pick a quality, the file arrives',
-  category: 'download',
+  category: 'social',
   ownerOnly: false,
   hidden: false,
   run,

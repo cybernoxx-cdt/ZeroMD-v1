@@ -426,7 +426,7 @@ async function react(ctx, emoji) {
 export default {
   name: 'dl',
   aliases: ['download', 'directdl'],
-  category: 'download',
+  category: 'tools',
   ownerOnly: false,
   desc: 'Download any file from a direct link (max 2 GB) and send it back',
   async run(ctx) {

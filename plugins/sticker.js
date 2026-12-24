@@ -54,7 +54,7 @@ export default {
   name: 'sticker',
   aliases: ['s','stickergif','take','rename','stake'],
   desc: 'Create a sticker from replied image/video or rename a sticker pack',
-  category: 'tools',
+  category: 'fun',
   ownerOnly: false,
   async run(c) {
     const command = String(c.m?.message?.conversation || c.m?.message?.extendedTextMessage?.text || '').trim().slice(c.prefix.length).split(/\s+/)[0]?.toLowerCase();

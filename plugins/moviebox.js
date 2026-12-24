@@ -568,7 +568,7 @@ async function plainReply(c, text) {
 export default {
   name: 'moviebox',
   aliases: ['mb', 'mbox'],
-  category: 'download',
+  category: 'movie',
   ownerOnly: false,
   desc: 'MovieBox movies & series: search carousel, details card, trailer download',
   async onMessage(context) { return plainReply(context, context.text); },

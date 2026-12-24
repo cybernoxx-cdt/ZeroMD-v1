@@ -25,6 +25,7 @@ export default {
     name: 'pinterest',
     aliases: ['pins', 'pinsearch'],
     desc: 'Search Pinterest and send up to 15 images as one album',
+    category: 'search',
     ownerOnly: true,
 
     async run({ sock, jid, m, text, reply }) {

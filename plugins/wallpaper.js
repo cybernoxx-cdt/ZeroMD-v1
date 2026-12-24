@@ -347,7 +347,7 @@ const wallpaperPlugin = {
   name: 'wallpaper',
   aliases: ['4k'],
   desc: 'Search 4K wallpapers and download as photo or full-quality document',
-  category: 'download',
+  category: 'media',
   ownerOnly: false,
 
   async run(ctx) {

@@ -422,7 +422,7 @@ const tiktokPlugin = {
   name: 'tiktok',
   aliases: ['tt', 'ts', 'tiktokdl', 'ttdl'],
   desc: 'Search TikTok and download video HD / no-watermark / audio / voice note / document',
-  category: 'download',
+  category: 'social',
   ownerOnly: false,
 
   async run(ctx) {

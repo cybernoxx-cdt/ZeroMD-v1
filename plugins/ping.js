@@ -4,6 +4,7 @@ export default {
     name: 'ping',
     aliases: ['speed'],
     desc: 'Check bot response speed',
+    category: 'general',
     ownerOnly: false,
 
     async run({ sock, jid, m, config }) {

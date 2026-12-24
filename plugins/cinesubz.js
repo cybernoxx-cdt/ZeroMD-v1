@@ -1082,6 +1082,7 @@ export default {
   name: 'cinesubz',
   aliases: ['cz', 'cs', 'cinesearch'],
   desc: 'CineSubz movies, TV seasons, quality selection and MP4 document downloads',
+  category: 'movie',
   ownerOnly: true,
   async onMessage(context) { return plainReply(context, context.text); },
   async run(c) {

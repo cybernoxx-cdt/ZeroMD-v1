@@ -1565,7 +1565,7 @@ export default {
   name: 'movie',
   aliases: [],
   desc: 'Search all movie sources at once: one list, pick by number, quality buttons',
-  category: 'download',
+  category: 'movie',
   ownerOnly: true,
   hidden: false,
   async run(c) { return run(c); },

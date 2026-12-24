@@ -626,6 +626,7 @@ export default {
   name: 'cinesubz2',
   aliases: ['cz2'],
   desc: 'CineSubz v1.1.0 API — search, details, seasons, qualities and direct MP4 downloads',
+  category: 'movie',
   ownerOnly: true,
   async onMessage(context) {
     let value = String(context.text || '').trim();
