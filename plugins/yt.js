@@ -406,6 +406,10 @@ async function sendResultsCarousel(ctx, flow, input, results) {
   return sent;
 }
 async function react(ctx, emoji) {
+  // Direct mode (Eli-routed, batch 50): zero emoji reacts — only the
+  // Complete sticker (✅) may fire. Standalone flows pass
+  // direct=undefined, so their reacts are unchanged.
+  if (ctx.direct && emoji !== '✅') return;
   // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
   if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
@@ -537,6 +541,29 @@ async function directDownload(ctx, input, kind) {
     '\n\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ');
   if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
   try {
+    // Direct mode (Eli-routed, batch 50): NO info card, NO search
+    // carousel, NO quality menu — auto-pick and deliver the file.
+    //   URL -> that video/song directly.
+    //   search text -> first result directly.
+    //   audio -> regular audio message ('audio'); video -> playable
+    //     video ('video'). Quality from Eli's parsed intent:
+    //     'hd' -> 1080p, 'low' -> 360p, none mentioned -> 720p
+    //     (the standalone default). Standalone .song/.video/.yt never
+    //     set ctx.direct, so their flows are unchanged.
+    if (ctx.direct) {
+      const quality = ctx.eliIntent?.quality === 'hd' ? '1080p'
+        : ctx.eliIntent?.quality === 'low' ? '360p' : '720p';
+      const direct = youtubeUrl(input);
+      if (direct) {
+        const item = { source: direct, title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct), quality };
+        return deliver(ctx, item, kind, kind === 'audio' ? 'audio' : 'video');
+      }
+      if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
+      const results = await searchYouTube(ctx, input);
+      if (!results.length) return ctx.reply('😕 *No results found.*\nTry another name.');
+      const first = { ...results[0], quality: results[0].quality || quality };
+      return deliver(ctx, first, kind, kind === 'audio' ? 'audio' : 'video');
+    }
     const direct = youtubeUrl(input);
     if (direct) {
       const item = { source: direct, title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct) };

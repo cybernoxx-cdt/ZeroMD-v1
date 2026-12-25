@@ -510,6 +510,80 @@ async function deliverOption(c, flow, number) {
   }
 }
 
+// --- direct delivery (Eli-routed, batch 50) --------------------------------
+// Eli never asks the user to choose. `intent` is Eli's parsed intent
+// ({ media, quality }) — see plugins/eli.js parseIntent.
+//   video asked / nothing asked -> the best video option only
+//     ('hd' is the same pick; 'low' -> the lowest-quality video).
+//   audio asked -> the audio option only; when the post has no
+//     separate audio track, the best video instead (the caller says
+//     so honestly — deliverDirect knows).
+//   No video at all (TikTok photo post: slides + audio) -> ALL
+//     options, i.e. every slide plus the audio.
+// Standalone `.aiodl` never sets c.direct, so its quality menu is
+// unchanged.
+export function pickDirectOptions(options, intent) {
+  const opts = Array.isArray(options) ? options : [];
+  const videos = opts.filter(o => o.kind === 'video');
+  const audios = opts.filter(o => o.kind === 'audio');
+  if (intent?.media === 'audio') {
+    if (audios.length) return [audios[0]];
+    if (videos.length) return [videos[0]];
+    return [...opts];
+  }
+  if (videos.length) {
+    if (intent?.quality === 'low') return [videos[videos.length - 1]];
+    return [videos[0]];
+  }
+  return [...opts];
+}
+
+async function deliverDirect(c, platform, input, intent) {
+  try {
+    const found = await resolveOptions(platform, input);
+    const flow = {
+      flowId: nextFlowId++, at: Date.now(), platform,
+      sourceUrl: input, variant: found.variant,
+      title: found.title, thumbnail: found.thumbnail,
+      duration: found.duration, options: found.options,
+    };
+    const picked = pickDirectOptions(flow.options, intent);
+    const hasVideo = picked.some(o => o.kind === 'video');
+    const hasAudio = picked.some(o => o.kind === 'audio');
+    if (intent?.media === 'audio' && !hasAudio && hasVideo) {
+      await c.reply('No separate audio track for this post — sending the video instead.');
+    } else if (!hasVideo) {
+      await c.reply('This post has no video — sending its slides + audio.');
+    }
+    let current = picked[0];
+    const tmpPaths = [];
+    try {
+      for (const option of picked) {
+        current = option;
+        const dl = await downloadOption(flow, option);
+        tmpPaths.push(dl.path);
+        await sendFile(c, flow, option, dl);
+      }
+      await react(c, '✅'); // Complete sticker only — no emoji reacts in direct mode
+    } catch (e) {
+      console.error('[AIODL DIRECT]', e?.stack || e);
+      if (e?.message === 'LIMIT_OVER' || e?.declared) {
+        const sizeBytes = Number(e.declared) || 0;
+        const base = flow.title || (PLATFORM_LABEL[flow.platform] || 'Download') + ' Video';
+        const fileName = sanitizeFileName(base + ' (' + (current?.label || 'Download') + ').mp4', 'download.mp4');
+        await c.reply(limitText(fileName, sizeBytes, current?.url || input));
+        return;
+      }
+      await c.reply('❌ *Download failed*\n' + clean(e?.message || 'Unknown error', 220));
+    } finally {
+      for (const p of tmpPaths) await fsp.unlink(p).catch(() => {});
+    }
+  } catch (e) {
+    console.error('[AIODL DIRECT]', e?.stack || e);
+    await c.reply('❌ *Download failed*\n' + clean(e?.message || 'Unknown error', 220));
+  }
+}
+
 // --- command ---------------------------------------------------------------
 async function run(c) {
   const input = clean(c.text, 2048).split(/\s+/)[0] || '';
@@ -518,6 +592,13 @@ async function run(c) {
   if (!platform) return c.reply('❌ *Unsupported link*\n\n_Send a Facebook, TikTok, X or Instagram link._\n\n' + helpText(c));
   if (platform === 'youtube') {
     return c.reply('❌ *YouTube is not supported by this downloader*\n\n_The all-in-one API has no working YouTube download right now — every variant fails on YouTube links._\n\n_Use `' + c.prefix + 'song <name>` for audio or `' + c.prefix + 'video <name>` for video instead._\n\n' + FOOTER);
+  }
+  // Direct mode (Eli-routed): skip the 🔎 react, the flow/menu state
+  // and the quality card entirely — auto-pick and deliver.
+  if (c.direct) {
+    pruneFlows();
+    await deliverDirect(c, platform, input, c.eliIntent || null);
+    return;
   }
   try {
     await react(c, '🔎');

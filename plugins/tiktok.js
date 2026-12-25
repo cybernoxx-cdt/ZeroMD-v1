@@ -93,6 +93,10 @@ function recordPrompt(ctx, flow, sent) {
 }
 
 async function react(ctx, emoji) {
+  // Direct mode (Eli-routed, batch 50): zero emoji reacts — only the
+  // Complete sticker (✅) may fire. Standalone flows pass
+  // direct=undefined, so their reacts are unchanged.
+  if (ctx.direct && emoji !== '✅') return;
   // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
   if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
@@ -418,6 +422,49 @@ async function deliver(ctx, flow, index, format) {
   }
 }
 
+// --- Eli direct delivery (batch 50) ---------------------------------------
+// Eli never asks the user to choose: the format comes from Eli's parsed
+// intent (ctx.eliIntent: { media, quality }), never from a card.
+//   audio asked -> the music track, directly (format 'audio').
+//   video asked / nothing asked -> best video ('hd'); 'low' quality ->
+//     the no-watermark download ('nowm').
+//   No video at all (photo post) -> the audio track with an honest
+//     "no video" note, or an honest error when there is no audio
+//     either. The ShaggyTech tiktok endpoint exposes no slide/image
+//     download, so a photo post's slides are NOT faked as a video.
+// Standalone `.tiktok` never sets ctx.direct, so its card flow is
+// unchanged.
+async function runDirect(ctx, input) {
+  const intent = ctx.eliIntent || {};
+  try {
+    if (!isTiktokUrl(input)) {
+      return ctx.reply('❌ *TikTok direct download needs a TikTok link.*');
+    }
+    const data = await api('tiktok', { url: input });
+    const item = parseDownload(data);
+    const flow = { results: [item], selectedIndex: 0 };
+    if (intent.media === 'audio') {
+      if (item.music) return deliver(ctx, flow, 0, 'audio');
+      await ctx.reply('No separate audio track for this TikTok — sending the video instead.');
+    }
+    const format = intent.quality === 'low' ? 'nowm' : 'hd';
+    const url = format === 'hd' ? (item.downloadHd || item.download) : (item.download || item.downloadHd);
+    if (!url) {
+      if (item.music) {
+        await ctx.reply('This TikTok post has no video — sending its audio.');
+        return deliver(ctx, flow, 0, 'audio');
+      }
+      return ctx.reply('❌ *No video or audio found for this TikTok link.*');
+    }
+    return deliver(ctx, flow, 0, format);
+  } catch (e) {
+    console.error('[TT DIRECT]', e?.stack || e);
+    // No ❌ react in direct mode (the react() gate drops it) — honest
+    // error text only.
+    return ctx.reply('❌ *TikTok download failed*\n' + clean(e?.message || 'Unknown error', 220));
+  }
+}
+
 const tiktokPlugin = {
   name: 'tiktok',
   aliases: ['tt', 'ts', 'tiktokdl', 'ttdl'],
@@ -429,6 +476,7 @@ const tiktokPlugin = {
     const input = clean(ctx.text, 240);
     if (!input) return ctx.reply(ttHelpText(ctx));
     if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
+    if (ctx.direct) return runDirect(ctx, input);
     try {
       await react(ctx, '🔎');
       if (isTiktokUrl(input)) {

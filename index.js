@@ -14,7 +14,7 @@ import { patchAudioStickerProto } from '@dnuzi/baileys';
 patchAudioStickerProto();
 import { findOwnerNumber } from './lib/owner-match.js';
 import { extractCommandText } from './lib/extract-command.js';
-import { sendConnectNotice } from './lib/connect-notice.js';
+import { sendConnectNotice, CONNECT_IMAGE_URL_NEW, resolveConnectImageUrl } from './lib/connect-notice.js';
 import { sendReply, sendButton } from './lib/reply.js';
 import { sendNumberedMenu, takeMenu, cPingOptions, callStatusOptions } from './lib/call-menus.js';
 import fs from 'fs';
@@ -298,7 +298,7 @@ const AUTO_CALL_KEY = autoCallKey(SESSION_KEY);
 let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
 let connectNoticeSent = false;
-const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/w5peal.jpeg';
+const DEFAULT_CONNECT_IMAGE = CONNECT_IMAGE_URL_NEW;
 const DEFAULT_MENU_IMAGE = 'https://file.dnuz.top/4bo96s.jpg';
 let CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
 let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
@@ -321,7 +321,11 @@ async function loadSettings() {
             }
             const connectImage = await Setting.findOne({ key: 'connectImageUrlV1' });
             const menuImage = await Setting.findOne({ key: 'menuImageUrlV1' });
-            CONNECT_IMAGE_URL = connectImage?.value || DEFAULT_CONNECT_IMAGE;
+            // Batch 49: a stored old default (dead w5peal.jpeg) migrates to
+            // the new URL — the stored value would otherwise keep winning
+            // over the code default forever. saveImageSettings() below
+            // persists the resolved value, so the migration sticks.
+            CONNECT_IMAGE_URL = resolveConnectImageUrl(connectImage?.value);
             MENU_IMAGE_URL = menuImage?.value || DEFAULT_MENU_IMAGE;
         } else if (fs.existsSync(SETTINGS_FILE)) {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
@@ -333,7 +337,7 @@ async function loadSettings() {
                     ? process.env.BOT_MODE : 'self';
                 fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...j, [BOT_MODE_KEY]: BOT_MODE, [BOT_MODE_CONFIGURED_KEY]: true }, null, 2));
             }
-            CONNECT_IMAGE_URL = j.connectImageUrl || DEFAULT_CONNECT_IMAGE;
+            CONNECT_IMAGE_URL = resolveConnectImageUrl(j.connectImageUrl);
             MENU_IMAGE_URL = j.menuImageUrl || DEFAULT_MENU_IMAGE;
         }
     } catch (e) {
