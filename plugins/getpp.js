@@ -1,5 +1,11 @@
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
+import { extractPhoneNumber } from '../lib/phone-number.js';
 // Zero MD — Get another WhatsApp user's profile picture
+// Native Baileys fetch ONLY (`sock.profilePictureUrl`) — no external
+// API. Batch 51: numbers with spaces (`+94 76 452 0284`) now resolve
+// through lib/phone-number.js; the old first-contiguous-digits regex
+// never matched them, so the request fell through to Eli's song
+// branch and died on ShaggyTech instead.
 export default {
   name: 'getpp',
   aliases: ['profilepic', 'getprofile'],
@@ -16,8 +22,9 @@ export default {
     // (its digits are an opaque id, not a phone number).
     const participantAlt = context.participantAlt || m.message?.extendedTextMessage?.contextInfo?.participantAlt;
     const identity = mention || participantAlt || quotedParticipant || '';
-    const number = (raw.match(/[0-9]{5,15}/)?.[0]) ||
-      (String(identity).endsWith('@lid') ? '' : String(identity).split('@')[0].split(':')[0].replace(/\D/g, ''));
+    const number = extractPhoneNumber(raw)
+      || (raw.match(/[0-9]{5,15}/)?.[0])
+      || (String(identity).endsWith('@lid') ? '' : String(identity).split('@')[0].split(':')[0].replace(/\D/g, ''));
     const target = number ? number + '@s.whatsapp.net'
       : (String(identity).endsWith('@lid') ? String(identity).replace(/:\d+(?=@)/, '') : '');
     if (!target || (number && (number.length < 5 || number.length > 15))) return reply('🖼️ *GET PROFILE PICTURE*\n\nUsage: .getpp 947XXXXXXXX\nOr reply to a user with .getpp');

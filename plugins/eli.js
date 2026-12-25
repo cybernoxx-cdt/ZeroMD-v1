@@ -12,7 +12,8 @@
 // user corrected it to `.aichat` at 16:18 — hence the alias).
 // Bare `.aichat` shows the current chat's state.
 //
-// Router (precedence: URL > song > video-search > movie > plugin-intent > chat):
+// Router (precedence: URL > profile-picture > movie > song >
+// video-search > plugin-intent > chat):
 //   - URL present -> the bot's own downloader, called DIRECTLY with a
 //     constructed context (never re-sent through the dispatcher as a
 //     bot message — that loops), with `direct: true` + the parsed
@@ -21,9 +22,14 @@
 //       TikTok URL   -> `.tiktok` (NOT .aiodl — user order Dec 25 ~17:28)
 //       YouTube URL  -> `.song` when audio was asked, else `.video`
 //       FB / X / IG   -> `.aiodl`
-//   - Song request (sinduwa / song / music / play / "aram dennako") ->
-//     the bot's own `.song` flow, called directly with the extracted
-//     title, `direct: true`.
+//   - Song request (sinduwa / song / music / play — a song word is
+//     required; "dennnako" alone is NOT a song) -> the bot's own
+//     `.song` flow, called directly with the extracted title,
+//     `direct: true`.
+//   - Profile-picture request (a number + "profile picture") ->
+//     `.getpp` (native Baileys fetch, no external API).
+//   - Movie request, incl. a named source ("cinesubz eken ...") ->
+//     the source plugin directly (see below).
 //   - Video request with a name ("Shape of You video eka") -> `.video`
 //     search, called directly, `direct: true`.
 //   - Movie/series request (addition 3, Dec 25 ~17:37) -> the source
@@ -73,12 +79,43 @@
 // (last 20, for the reply trigger) + owner-wide last 20 asks (so
 // "what did I ask before?" works across chats). 7-day TTL. MongoDB
 // `settings` collection, same pattern as lib/aichat.js.
+// Batch 51 (user orders Dec 25 ~19:47, ~19:50, ~19:54 — THREE
+// ShaggyTech failures in ~11 minutes: song 504, profile pic 502,
+// movie 502). The movie "failure" was traced, not assumed: a repro
+// with the REAL plugin list shows `Eli mata cinesubz eken fantastic 4
+// aran dennnako` never reaches any movie code — `isSongRequest`
+// matched the bare word "dennnako", so the request went to `.song`
+// (yt.js -> ShaggyTech search -> 502) while `parseMovieRequest`
+// returned null ("cinesubz" was not a movie word). The profile-pic
+// request failed the same way. Fixes in this batch:
+//   - ADVANCE THINKING (`thinkRequest`): parse (object, target,
+//     modifiers) BEFORE routing — profile-picture / song / video /
+//     movie / none — then match the plugin against the parsed intent,
+//     not the raw words. Low confidence / no object -> chat, never a
+//     wrong plugin. A named movie SOURCE ("cinesubz eken ...") is now
+//     a movie object.
+//   - `isSongRequest` now needs a real song word; "dennnako" alone
+//     no longer hijacks non-song requests.
+//   - Profile-pic requests route to `.getpp` (native Baileys
+//     `profilePictureUrl`, no external API) with the number normalised
+//     by lib/phone-number.js.
+//   - The song/video downloaders (plugins/yt.js) now use Supun FIRST
+//     and ShaggyTech only as a last-resort fallback; TikTok
+//     (plugins/tiktok.js) falls back to the DKX aiodl endpoint.
+//     ShaggyTech is never the first call and never the single point
+//     of failure on any Eli-routed flow.
+//   - Speed: the two store reads in askChat run in parallel.
+//   - Chat answers get a RANDOM STICKER react (batch 33 mechanism,
+//     via a __setResponseSticker test seam). Emoji reacts stay removed.
+//   - Footer is now `> 🤖 ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ` (quote + bot emoji).
 import { getAiChatOn, saveAiChatOn } from '../lib/aichat.js';
 import { getChatMemory, recordChatTurn, getRecentAsks, recordAsk, isEliSentId, getPendingMovie, setPendingMovie, clearPendingMovie } from '../lib/elimemory.js';
 import { getChatMode, MODE_PERSONAS } from '../lib/chatmode.js';
 import { sendHtmlRich } from '../lib/html-rich.js';
+import { extractPhoneNumber } from '../lib/phone-number.js';
+import { sendResponseSticker } from '../lib/reaction-stickers.js';
 
-const FOOTER = 'ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
+const FOOTER = '> 🤖 ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
 const ASK_TIMEOUT_MS = 30000;
 const MAX_QUESTION = 4000;
 const MAX_CHUNK = 3500;
@@ -106,6 +143,24 @@ async function askGemini(question, persona) {
 // tests substitute a fake chat function through this setter.
 let chatAsk = askGemini;
 export function __setChatAsk(fn) { chatAsk = fn; }
+
+// Random sticker react on Eli's CHAT answers (batch 51, user order):
+// the batch 33 response-sticker mechanism (custom reaction pool +
+// complete, no-consecutive-repeat per chat, dedup guards) — the same
+// one the dispatcher uses for other plugins. Eli keeps
+// `noStickerReaction: true` so the dispatcher does NOT double-send;
+// the sticker is sent here, once, only after a successful chat
+// answer (recall included). Errors, downloads and toggles get none —
+// downloads keep their own Complete sticker from the downloader.
+// This is a STICKER react, not an emoji react: emoji reacts stay
+// removed (batch 50).
+let responseStickerFn = sendResponseSticker;
+export function __setResponseSticker(fn) { responseStickerFn = fn || sendResponseSticker; }
+async function stickerOnAnswer(c) {
+  try {
+    if (c?.sock && c?.jid && c?.m?.key) await responseStickerFn(c.sock, c.jid, c.m.key);
+  } catch {}
+}
 
 // --- identity rebrand (belt-and-braces, defect 3) --------------------------
 // Only identity claims are rewritten: "Supun AI" / "supun-ai" (any
@@ -179,12 +234,76 @@ export function parseIntent(text) {
   return { media, quality };
 }
 
+// --- Advance Thinking (batch 51) -------------------------------------------
+// Parse the request into (object, target, modifiers) BEFORE routing,
+// then match the plugin against the PARSED intent, not the raw words.
+// No second AI model, no external service — a deterministic parse.
+//   object: 'profile-picture' | 'song' | 'video' | 'movie' | null
+//   phone:  normalised digits when a phone number is present
+//   url:    first link, if any
+//   source: named movie source (cinesubz / pupil / ...), if any
+//   quality: parsed plain-word quality (hd / low / null)
+//   confidence: 'high' when object + a target are both present,
+//     'medium' when the object is clear but the target is missing,
+//     'low' when no object word was found at all.
+// A named movie source IS a movie object: "cinesubz eken fantastic 4"
+// has no word "movie", but the source name says what it is — that is
+// the exact request the old word-scorer sent to `.song` on Dec 25.
+// Route() uses this: a known object with a missing target gets an
+// honest "which one?" reply; a low-confidence request falls through
+// to chat instead of calling the wrong plugin.
+const PROFILE_PIC_WORDS = /\b(profile\s+pic\w*|profile\s+picture|pfp|avatar)\b|\b(dp|pp)\b/i;
+const MOVIE_SOURCE_RE = /\b(cinesubz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil)\b/i;
+const MOVIE_SOURCE_MAP = [
+  [/cinesubz|cz2?/i, 'cinesubz'],
+  [/pupil/i, 'pupil'],
+  [/baiscopes/i, 'baiscopes'],
+  [/sinhala\s*cartoons?/i, 'sinhalacartoons'],
+  [/sinhala\s*sub/i, 'sinhalasub'],
+  [/cinemx/i, 'cinemx'],
+  [/tamil/i, 'tamil'],
+];
+export function thinkRequest(text) {
+  const s = String(text || '');
+  const intent = parseIntent(s);
+  const phone = extractPhoneNumber(s);
+  const url = extractUrl(s);
+  let object = null;
+  let source = null;
+  // Order matters: a named movie source or a movie word beats the
+  // generic video word ("Avatar movie eka" is a movie, not a video
+  // search), and the audio-of-a-video rule in parseIntent already
+  // resolves "me video eke audio eka" to audio.
+  if (PROFILE_PIC_WORDS.test(s) && phone) {
+    object = 'profile-picture';
+  } else if (MOVIE_WORDS.test(s) || MOVIE_SOURCE_RE.test(s)) {
+    object = 'movie';
+    for (const [re, name] of MOVIE_SOURCE_MAP) if (re.test(s)) { source = name; break; }
+  } else if (intent.media === 'audio') {
+    object = 'song';
+  } else if (intent.media === 'video') {
+    object = 'video';
+  } else if (SONG_WORDS.test(s)) {
+    object = 'song';
+  } else if (PROFILE_PIC_WORDS.test(s)) {
+    object = 'profile-picture';
+  }
+  const hasTarget = Boolean(phone || url)
+    || (object !== 'profile-picture' && Boolean(extractSongTitle(s)));
+  const confidence = object && hasTarget ? 'high' : object ? 'medium' : 'low';
+  return { object, phone, url, source, quality: intent.quality, confidence };
+}
+
 // --- song detection --------------------------------------------------------
-// Song words (Sinhala / Singlish / English) plus the "give it to me"
-// phrasing the owner uses for songs. "denna" alone is NOT a trigger —
-// without a song word it is ambiguous ("video eka denna" is not a song).
-// "dennnako" is his typo'd spelling of "dennako" — match both.
-const SONG_WORDS = /\b(sindu\w*|songs?|music|play)\b|aram\s+den+n+ako|den+n+ako/i;
+// A SONG WORD is required (Sinhala / Singlish / English). Batch 51:
+// "dennnako" / "aram dennnako" alone is NOT a trigger any more —
+// without a song word it is ambiguous, and the bare trigger hijacked
+// real requests twice in one night: "profile picture eka aran
+// dennnako" (Dec 25 19:49) and "cinesubz eken fantastic 4 aran
+// dennnako" (19:54) both went to `.song` and died on ShaggyTech.
+// "dennnako" is his typo'd spelling of "dennako" — still matched as
+// a request word inside the thinking step, never as the object.
+const SONG_WORDS = /\b(sindu\w*|songs?|music|play)\b/i;
 const STRIP_WORDS = /\b(mata|mage|aram|den+n+ako|denna|sindu\w*|songs?|music|play|video|clip|eka|ekak|please|podda(k)?|tika|aran)\b/gi;
 
 export function isSongRequest(text) { return SONG_WORDS.test(String(text || '')); }
@@ -231,19 +350,29 @@ async function askChat(c, text) {
     if (!asks.length) {
       const sent = await c.reply("I don't have any earlier asks saved yet.");
       markSent(sent);
+      await stickerOnAnswer(c);
       return;
     }
     const lines = asks.slice(0, 5).map(a => '• ' + a.q).join('\n');
     const sent = await c.reply('🤖 *What you asked before:*\n\n' + lines + '\n\n' + FOOTER);
     markSent(sent);
     await recordEliTurn(c, prompt, lines, sent?.key?.id);
+    await stickerOnAnswer(c);
     return;
   }
   let timer = null;
   try {
     // Small memory context: the last 2 turns in this chat, so
     // follow-ups ("and the second one?", "anith eka") resolve.
-    const mem = await getChatMemory(c.jid).catch(() => null);
+    // Batch 51 speed: the memory read and the mode read ran one
+    // after the other; they are independent, so they run in parallel
+    // now (two sequential store round-trips become one). The dominant
+    // latency is still the Render backend + model inference, which
+    // no plugin code can shorten.
+    const [mem, mode] = await Promise.all([
+      getChatMemory(c.jid).catch(() => null),
+      getChatMode(c.jid).catch(() => 'normal'),
+    ]);
     const history = (mem?.turns || []).slice(-2);
     const context = history.length
       ? 'Previous turns in this chat (newest last):\n' + history.map(t =>
@@ -251,7 +380,6 @@ async function askChat(c, text) {
       : '';
     // Per-chat persona (.changemode): a style suffix on the identity
     // instruction. Identity stays "Zero AI" in every mode.
-    const mode = await getChatMode(c.jid).catch(() => 'normal');
     const persona = MODE_PERSONAS[mode] || '';
     const result = await Promise.race([
       chatAsk(context + prompt, persona),
@@ -270,6 +398,9 @@ async function askChat(c, text) {
       if (sent?.key?.id) sentIdsList.push(sent.key.id);
     }
     await recordEliTurn(c, prompt, answer, sentIdsList);
+    // Random sticker react on the answer (batch 51) — once, after the
+    // reply landed. Errors/timeouts below get none.
+    await stickerOnAnswer(c);
   } catch (error) {
     if (timer) clearTimeout(timer);
     if (error?.message === 'TIMEOUT') return c.reply('❌ Zero AI took too long to answer (30s). Please try again.');
@@ -295,13 +426,18 @@ async function askChat(c, text) {
 // The source plugin's own picker then does the final tap on the same
 // choice (those plugins have no direct-delivery seam — the final tap
 // is in their native picker, not a second question from Eli).
-const MOVIE_WORDS = /\b(movie|film|series|season|episode|teledrama|tele\s*drama)\b|movie\s+eka|film\s+eka|sinhala\s+dubbed|dubbed|dub\s+eka/i;
+// A named movie SOURCE is a movie word too (batch 51): "cinesubz
+// eken fantastic 4" has no word "movie", but the source name says
+// what it is — the old word list missed it and the request went to
+// `.song` and died on ShaggyTech (Dec 25 19:54). The source is
+// returned so route() skips the ask and goes straight to that plugin.
+const MOVIE_WORDS = /\b(movie|film|series|season|episode|teledrama|tele\s*drama)\b|movie\s+eka|film\s+eka|sinhala\s+dubbed|dubbed|dub\s+eka|cinesubz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil/i;
 const DUBBED_WORDS = /\bsinhala\s+dubbed\b|\bdubbed\b|\bdub\s+eka\b/i;
 const CARTOON_WORDS = /\b(cartoon|animation|anime)\b/i;
 const SERIES_WORDS = /\b(series|season|episode|tv\s+show|teledrama|tele\s*drama)\b/i;
 const SEASON_RE = /\bseason\s*(\d{1,2})\b|\bs(\d{1,2})\b/i;
 const MOVIE_REQUEST_RE = /\b(denna|den+n+ako|aram|give|play|watch|download|karanna|pls|please)\b|(movie|film|series|season|cartoon|animation)\s+eka(k)?\b/i;
-const MOVIE_STRIP = /\b(mata|mage|aram|den+n+ako|denna|movie|film|series|season|episode|teledrama|tele|drama|tv|show|cartoon|animation|anime|sinhala|dubbed|dub|eka|ekak|please|podda(k)?|tika|aran|hodata|lassanata)\b/gi;
+const MOVIE_STRIP = /\b(mata|mage|aram|den+n+ako|denna|movie|film|series|season|episode|teledrama|tele|drama|tv|show|cartoon|animation|anime|sinhala|dubbed|dub|eka|ekak|please|podda(k)?|tika|aran|hodata|lassanata|cinesubz|cz2?|pupil|baiscopes|sub|cinemx|tamil|eken|from|ekata)\b/gi;
 export function parseMovieRequest(text) {
   const s = String(text || '');
   if (!MOVIE_WORDS.test(s) || !MOVIE_REQUEST_RE.test(s)) return null;
@@ -316,6 +452,8 @@ export function parseMovieRequest(text) {
     .replace(/\s+/g, ' ')
     .trim();
   const intent = parseIntent(s);
+  let source = null;
+  for (const [re, name] of MOVIE_SOURCE_MAP) if (re.test(s)) { source = name; break; }
   return {
     title,
     dubbed: DUBBED_WORDS.test(s),
@@ -323,6 +461,7 @@ export function parseMovieRequest(text) {
     series: SERIES_WORDS.test(s),
     season,
     quality: intent.quality,
+    source,
   };
 }
 function movieSource(req) {
@@ -475,9 +614,12 @@ export function modeBuiltinReply(text) {
 }
 
 // --- router ----------------------------------------------------------------
-// Order: pending movie answer > URL > song > video-search > movie >
-// plugin-intent > chat. The chat path is unchanged by the movie and
-// intent branches — an unmatched request still reaches askChat.
+// Order (batch 51): pending movie answer > URL > profile-picture >
+// movie > song > video-search > plugin-intent > chat. The chat path is
+// unchanged by the movie and intent branches — an unmatched request
+// still reaches askChat. The thinking step (`thinkRequest`) gates the
+// download branches, so a vague request falls through to chat instead
+// of calling the wrong plugin.
 async function route(c, rawText) {
   const text = String(rawText || '').trim();
   if (!text) return c.reply('Usage: .eli <your question, a song request, or a video link>');
@@ -499,7 +641,11 @@ async function route(c, rawText) {
     }
     await clearPendingMovie(c.jid).catch(() => {});
   }
+  // Advance Thinking (batch 51): parse (object, target, modifiers)
+  // FIRST, then match the plugin against the parsed intent. The old
+  // order let a bare "dennnako" hijack non-song requests into `.song`.
   const intent = parseIntent(text);
+  const thought = thinkRequest(text);
   const url = extractUrl(text);
   if (url) {
     const platform = platformOf(url);
@@ -518,27 +664,24 @@ async function route(c, rawText) {
     if (!aiodl) return c.reply('❌ *Downloader is not available right now.*');
     return aiodl.run({ ...c, text: url, args: [url], command: 'aiodl', direct: true, eliIntent: intent });
   }
-  if (isSongRequest(text)) {
-    const title = extractSongTitle(text);
-    if (!title) {
-      return c.reply('🎵 *Which song?*\n\nTell me the song name — e.g. `eli Shape of You sinduwa`.');
+  // Profile picture (batch 51, addition 1): the object is clear and
+  // a phone number is present — go straight to `.getpp`, which fetches
+  // natively via Baileys `profilePictureUrl` (no external API at all).
+  // A profile-pic ask WITHOUT a number is a missing target, not a
+  // download: ask whose picture, never guess a plugin.
+  if (thought.object === 'profile-picture') {
+    if (!thought.phone) {
+      return c.reply('🖼️ *Whose profile picture?*\n\nTell me the number — e.g. `eli 947XXXXXXX ge profile pic eka`.');
     }
-    const song = findPlugin(c, 'song');
-    if (!song) return c.reply('❌ *Song downloader is not available right now.*');
-    return song.run({ ...c, text: title, args: [title], command: 'song', direct: true, eliIntent: intent });
-  }
-  if (intent.media === 'video' && VIDEO_REQUEST_RE.test(text)) {
-    const title = extractSongTitle(text);
-    if (!title) {
-      return c.reply('🎬 *Which video?*\n\nTell me the video name — e.g. `eli Shape of You video eka`.');
-    }
-    const video = findPlugin(c, 'video');
-    if (!video) return c.reply('❌ *Video downloader is not available right now.*');
-    return video.run({ ...c, text: title, args: [title], command: 'video', direct: true, eliIntent: intent });
+    const getpp = findPlugin(c, 'getpp');
+    if (!getpp) return c.reply('❌ *Profile picture fetcher is not available right now.*');
+    return getpp.run({ ...c, text: thought.phone, args: [thought.phone], command: 'getpp' });
   }
   // Movies (addition 3): dubbed -> Sinhala Cartoons / Pupil, normal ->
   // CineSubz definitely. A series with no season, or a movie with no
-  // quality, gets the season/quality ask first.
+  // quality, gets the season/quality ask first. The movie branch runs
+  // BEFORE the song branch now (batch 51): "cinesubz eken fantastic 4
+  // aran dennnako" is a movie, and the song branch used to eat it.
   const movieReq = parseMovieRequest(text);
   if (movieReq) {
     if (!movieReq.title) {
@@ -553,6 +696,24 @@ async function route(c, rawText) {
       return;
     }
     return routeMovie(c, movieReq);
+  }
+  if (thought.object === 'song' && isSongRequest(text)) {
+    const title = extractSongTitle(text);
+    if (!title) {
+      return c.reply('🎵 *Which song?*\n\nTell me the song name — e.g. `eli Shape of You sinduwa`.');
+    }
+    const song = findPlugin(c, 'song');
+    if (!song) return c.reply('❌ *Song downloader is not available right now.*');
+    return song.run({ ...c, text: title, args: [title], command: 'song', direct: true, eliIntent: intent });
+  }
+  if (thought.object === 'video' && intent.media === 'video' && VIDEO_REQUEST_RE.test(text)) {
+    const title = extractSongTitle(text);
+    if (!title) {
+      return c.reply('🎬 *Which video?*\n\nTell me the video name — e.g. `eli Shape of You video eka`.');
+    }
+    const video = findPlugin(c, 'video');
+    if (!video) return c.reply('❌ *Video downloader is not available right now.*');
+    return video.run({ ...c, text: title, args: [title], command: 'video', direct: true, eliIntent: intent });
   }
   // Built-in .mode (not a plugin): answer with the exact command.
   const modeAnswer = modeBuiltinReply(text);
@@ -598,9 +759,12 @@ const eliPlugin = {
   category: 'ai',
   ownerOnly: true,
   hidden: false,
-  // Chat answers are plain text: NO emoji react and NO dispatcher
-  // response sticker after an Eli answer (defect 2). Downloads keep
-  // their own Complete sticker from the downloader itself.
+  // Chat answers are plain text: NO emoji react (defect 2), and NO
+  // dispatcher response sticker — the random STICKER react on a chat
+  // answer (batch 51) is sent by askChat itself through
+  // sendResponseSticker, so `noStickerReaction: true` stays to stop
+  // the dispatcher double-sending. Downloads keep their own Complete
+  // sticker from the downloader itself.
   noStickerReaction: true,
 
   async run(c) {

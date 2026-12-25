@@ -8,6 +8,15 @@ import { sendCarousel, carouselCard } from '../lib/carousel.js';
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
 const API_BASE = 'https://free.shaggytech.online/api/proxy/v1/yt';
 const API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || '';
+// Batch 51 — Supun is now the PRIMARY YouTube source (live-probed
+// Dec 25, real song "Kusum Asana": search 200 in ~2.2s, ytmp3 200 in
+// ~3.6s, ytmp4 200 in ~3.4s) and ShaggyTech is the LAST-RESORT
+// fallback only. Three ShaggyTech 502/504s in ~11 minutes (song 504,
+// profile pic 502, movie 502) proved a single ShaggyTech call must
+// never be the only path. Key = SUPUN_API_KEY, sent as the `apikey`
+// query param — same pattern as plugins/baiscopes.js.
+const SUPUN_BASE = process.env.SUPUN_API_BASE || 'https://supunofc.site/api';
+const SUPUN_KEY = process.env.SUPUN_API_KEY || '';
 const TTL = 12 * 60 * 1000;
 const MAX_BYTES = 120 * 1024 * 1024;
 const sessions = new Map();
@@ -114,7 +123,10 @@ function findMediaUrl(payload, kind = 'video') {
 function isMediaBuffer(buffer, kind) {
   if (!buffer || buffer.length < 12) return false;
   if (buffer.toString('ascii', 4, 8) === 'ftyp') return true; // mp4 / m4a / mov
-  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return kind === 'video'; // webm / mkv
+  // EBML: WebM video AND .weba audio (Opus in WebM — what Supun's
+  // ytmp3 returns). Both are valid containers for their kind; audio
+  // is transcoded to mp3 before delivery, video passes through.
+  if (buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) return true; // webm / mkv / weba
   if (kind === 'audio') {
     if (buffer.toString('ascii', 0, 3) === 'ID3') return true;
     if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return true; // mp3 frame sync
@@ -158,7 +170,104 @@ async function api(endpoint, params) {
   return { data: null, buffer, type };
 }
 
-async function downloadMedia(source, kind) {
+// --- Supun YouTube (batch 51: PRIMARY source) ------------------------------
+// Endpoints (live-probed Dec 25): /youtube/search, /ytmp3/dl,
+// /ytmp4/dl. The download JSON is `result.downloads[]` with
+// { quality, ext, size, success, downloadUrl } — the googlevideo
+// links expire, so they are fetched immediately, never cached.
+// Audio arrives as .weba (Opus in WebM); deliver() sends audio as
+// audio/mpeg + .mp3, so it is transcoded first (libmp3lame).
+async function supunFetch(endpoint, params) {
+  if (!SUPUN_KEY) throw new Error('The SUPUN_API_KEY GitHub Actions Secret is not configured.');
+  const url = new URL(SUPUN_BASE + '/' + endpoint);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  url.searchParams.set('apikey', SUPUN_KEY);
+  const response = await fetch(url, {
+    headers: { accept: 'application/json', 'user-agent': 'Zero-MD/1.0' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error('Supun API HTTP ' + response.status);
+  const data = await response.json().catch(() => null);
+  if (!data || data.success === false || data.status === false) {
+    throw new Error(clean(data?.message || data?.error || 'Supun API request failed', 220));
+  }
+  return data;
+}
+async function supunSearch(q) {
+  const data = await supunFetch('youtube/search', { q, limit: '5' });
+  const results = parseResults(data);
+  if (!results.length) throw new Error('Supun search returned no results.');
+  return results;
+}
+function pickSupunDownload(data, wantQuality) {
+  const list = Array.isArray(data?.result?.downloads) ? data.result.downloads : [];
+  if (!list.length) return null;
+  const want = String(wantQuality || '').toLowerCase();
+  const exact = list.find(d => d?.success === true && String(d.quality || '').toLowerCase() === want);
+  if (exact) return exact;
+  return list.find(d => d?.success === true) || null;
+}
+async function supunDownload(source, kind, quality) {
+  const endpoint = kind === 'audio' ? 'ytmp3/dl' : 'ytmp4/dl';
+  const q = kind === 'audio' ? '128' : (String(quality || '720p').replace(/[^0-9]/g, '') || '720') + 'p';
+  const data = await supunFetch(endpoint, { url: source, quality: q });
+  const entry = pickSupunDownload(data, q);
+  if (!entry?.downloadUrl) throw new Error('Supun returned no download link.');
+  const response = await fetch(entry.downloadUrl, {
+    headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*', 'user-agent': 'Zero-MD/1.0' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(180000),
+  });
+  if (!response.ok) throw new Error('Supun media host HTTP ' + response.status);
+  if (new URL(response.url || entry.downloadUrl).protocol !== 'https:') throw new Error('Unsafe media redirect blocked.');
+  let buffer = Buffer.from(await response.arrayBuffer());
+  if (!buffer.length || buffer.length > MAX_BYTES) throw new Error('Supun media is empty or exceeds the size limit.');
+  if (kind === 'audio' && !isMp3Buffer(buffer)) buffer = await toMp3(buffer);
+  return { buffer, type: kind === 'audio' ? 'audio/mpeg' : 'video/mp4' };
+}
+function isMp3Buffer(buffer) {
+  if (!buffer || buffer.length < 4) return false;
+  if (buffer.toString('ascii', 0, 3) === 'ID3') return true;
+  return buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+}
+async function toMp3(buffer) {
+  const mod = await import('ffmpeg-static');
+  const ffmpeg = mod.default || mod.path;
+  if (!ffmpeg) throw new Error('FFmpeg binary unavailable.');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-yt-'));
+  const input = path.join(dir, 'audio.weba');
+  const output = path.join(dir, 'audio.mp3');
+  try {
+    await fs.writeFile(input, buffer);
+    await new Promise((resolve, reject) => {
+      const child = spawn(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn', '-c:a', 'libmp3lame', '-q:a', '4', output], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      child.stderr.on('data', d => { err = (err + d.toString()).slice(-1500); });
+      child.once('error', reject);
+      child.once('close', code => code === 0 ? resolve() : reject(new Error('MP3 conversion failed: ' + clean(err, 220))));
+    });
+    const out = await fs.readFile(output);
+    if (!out.length || out.length > MAX_BYTES) throw new Error('Converted MP3 is empty or exceeds 120 MB.');
+    return out;
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
+async function downloadMedia(source, kind, quality) {
+  // Batch 51: Supun FIRST, ShaggyTech last-resort. A 502/504 from one
+  // source tries the next — it never ends the request on the first
+  // failure. When no Supun key is configured the ShaggyTech path is
+  // the only one, and its error is the honest result.
+  if (SUPUN_KEY) {
+    try {
+      const sup = await supunDownload(source, kind, quality);
+      if (isImageBuffer(sup.buffer) || !isMediaBuffer(sup.buffer, kind)) throw new Error('Supun returned a file that is not a valid ' + kind + ' file.');
+      return sup;
+    } catch (e) {
+      console.log('[YT SUPUN] download failed, trying ShaggyTech:', e?.message || e);
+      if (!API_KEY) throw e;
+    }
+  }
   const result = await api(kind === 'audio' ? 'mp3' : 'mp4', { url: source });
   if (result.buffer) {
     // The API answered with raw media bytes: verify they are really media,
@@ -503,7 +612,7 @@ const ytHelpText = (ctx) => [
 // ⏳ while working, ✅ when the file is sent, ❌ + error box on failure.
 async function deliver(ctx, s, kind, format) {
   await react(ctx, '⏳');
-  const media = await downloadMedia(s.source, kind);
+  const media = await downloadMedia(s.source, kind, s.quality || (kind === 'audio' ? '128' : '720p'));
   const name = clean(s.title, 80).replace(/[\\/:*?"<>|]/g, '_') || 'youtube-media';
   const caption = '🎬 *' + s.title + '*\n' + (metaLine(s) ? metaLine(s) + '\n' : '') + '\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
   if (kind === 'audio' && format === 'voice') {
@@ -528,6 +637,16 @@ async function deliver(ctx, s, kind, format) {
 }
 async function searchYouTube(ctx, input) {
   await react(ctx, '🔎');
+  // Batch 51: Supun FIRST, ShaggyTech last-resort (same rule as
+  // downloadMedia — a 502/504 tries the next source).
+  if (SUPUN_KEY) {
+    try {
+      return await supunSearch(input);
+    } catch (e) {
+      console.log('[YT SUPUN] search failed, trying ShaggyTech:', e?.message || e);
+      if (!API_KEY) throw e;
+    }
+  }
   const response = await api('search', { q: input });
   if (!response.data) throw new Error('Search API returned media instead of JSON.');
   return parseResults(response.data);
@@ -539,7 +658,7 @@ async function directDownload(ctx, input, kind) {
       ? '🎵 *By name:* `' + ctx.prefix + 'song <song name>`\n🔗 *By URL:* `' + ctx.prefix + 'song https://youtu.be/VIDEO_ID`'
       : '🎬 *By name:* `' + ctx.prefix + 'video <video name>`\n🔗 *By URL:* `' + ctx.prefix + 'video https://youtu.be/VIDEO_ID`') +
     '\n\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ');
-  if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
+  if (!API_KEY && !SUPUN_KEY) return ctx.reply('⚠️ Neither the SHAGGY_API_KEY nor the SUPUN_API_KEY GitHub Actions Secret is configured.');
   try {
     // Direct mode (Eli-routed, batch 50): NO info card, NO search
     // carousel, NO quality menu — auto-pick and deliver the file.
@@ -594,7 +713,7 @@ const ytPlugin = {
   async run(ctx) {
     const input = clean(ctx.text, 240);
     if (!input) return ctx.reply(ytHelpText(ctx));
-    if (!API_KEY) return ctx.reply('⚠️ The SHAGGY_API_KEY GitHub Actions Secret is not configured.');
+    if (!API_KEY && !SUPUN_KEY) return ctx.reply('⚠️ Neither the SHAGGY_API_KEY nor the SUPUN_API_KEY GitHub Actions Secret is configured.');
     const direct = youtubeUrl(input);
     if (direct) {
       const item = { source: direct, title: 'YouTube Media', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct) };

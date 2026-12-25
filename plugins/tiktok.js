@@ -211,6 +211,88 @@ async function api(endpoint, params) {
   return data;
 }
 
+// --- DKX TikTok fallback (batch 51) ----------------------------------------
+// ShaggyTech is the primary TikTok backend; when it 502/504s, the DKX
+// aiodl endpoint (no key, live-verified Dec 24, the same one `.aiodl`
+// uses) is tried next — the request never dies on the first failure.
+// Eli still routes TikTok to `.tiktok` (user order Dec 25 ~17:28);
+// the fallback lives INSIDE this plugin, so the router is unchanged.
+// A photo post still has no video: DKX image options are ignored,
+// never faked as a video — the audio track is the honest delivery.
+const DKX_BASE = process.env.AIODL_BASE || 'https://my-d-k-x-apis-web.netlify.app';
+function dkxTikTokOptions(body, variant) {
+  if (variant === 'aiodl') {
+    const data = body?.result?.data;
+    if (!data || typeof data !== 'object') return null;
+    const downloads = Array.isArray(data.downloads) ? data.downloads : [];
+    return {
+      title: clean(data.title || '', 160) || null,
+      thumbnail: typeof data.thumbnail === 'string' ? data.thumbnail : '',
+      duration: data.duration || '',
+      options: downloads.map(d => ({ label: d?.label || d?.quality || 'Download', url: d?.url, kind: String(d?.type || data.kind || 'video').toLowerCase() })),
+    };
+  }
+  const r = body?.result;
+  if (!r || typeof r !== 'object') return null;
+  const medias = Array.isArray(r.medias) ? r.medias : [];
+  return {
+    title: clean(r.title || '', 160) || null,
+    thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : '',
+    duration: r.duration || '',
+    options: medias.map(m => ({ label: m?.quality || 'Download', url: m?.download_url, kind: /mp3|m4a|ogg|opus/i.test(String(m?.extension || '')) ? 'audio' : 'video' })),
+  };
+}
+async function dkxTikTok(url) {
+  let lastError = null;
+  for (const variant of ['aiodl', 'aiodlv1']) {
+    try {
+      const apiUrl = new URL(DKX_BASE.replace(/\/+$/, '') + '/api/download/' + variant);
+      apiUrl.searchParams.set('url', url);
+      const res = await fetch(apiUrl.toString(), {
+        headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30000),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error('DKX ' + variant + ' HTTP ' + res.status);
+      if (!body || body.status === false) throw new Error(clean(body?.message || body?.error || 'DKX API error', 100));
+      const parsed = dkxTikTokOptions(body, variant);
+      const options = (parsed?.options || []).filter(o => typeof o.url === 'string' && /^https?:\/\//i.test(o.url));
+      if (!options.length) throw new Error('DKX ' + variant + ' returned no downloads for this link.');
+      const videoOpts = options.filter(o => o.kind !== 'audio');
+      const audioOpt = options.find(o => o.kind === 'audio');
+      const hdOpt = videoOpts.find(o => /hd/i.test(o.label)) || videoOpts[0];
+      const sdOpt = videoOpts.find(o => /sd/i.test(o.label)) || videoOpts[0];
+      return {
+        title: parsed.title || 'TikTok Video',
+        author: '', nickname: 'TikTok',
+        thumbnail: typeof parsed.thumbnail === 'string' && /^https?:\/\//i.test(parsed.thumbnail) ? parsed.thumbnail : '',
+        durationSec: 0, views: '', likes: '', comments: '', shares: '',
+        url,
+        download: sdOpt?.url || '',
+        downloadHd: hdOpt?.url || '',
+        watermark: '',
+        music: audioOpt?.url || '',
+        musicTitle: '',
+      };
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw lastError || new Error('DKX TikTok fallback failed.');
+}
+// ShaggyTech first, DKX next. Both down -> the DKX error is the honest
+// result (it is the last source tried).
+async function fetchTikTokDownload(input) {
+  try {
+    const data = await api('tiktok', { url: input });
+    return parseDownload(data);
+  } catch (e) {
+    console.log('[TT DKX] ShaggyTech failed, trying DKX:', e?.message || e);
+    return dkxTikTok(input);
+  }
+}
+
 function parseSearch(payload) {
   const list = Array.isArray(payload?.result) ? payload.result : [];
   return list.slice(0, 10).map(item => ({
@@ -440,8 +522,7 @@ async function runDirect(ctx, input) {
     if (!isTiktokUrl(input)) {
       return ctx.reply('❌ *TikTok direct download needs a TikTok link.*');
     }
-    const data = await api('tiktok', { url: input });
-    const item = parseDownload(data);
+    const item = await fetchTikTokDownload(input);
     const flow = { results: [item], selectedIndex: 0 };
     if (intent.media === 'audio') {
       if (item.music) return deliver(ctx, flow, 0, 'audio');
@@ -480,8 +561,7 @@ const tiktokPlugin = {
     try {
       await react(ctx, '🔎');
       if (isTiktokUrl(input)) {
-        const data = await api('tiktok', { url: input });
-        const item = parseDownload(data);
+        const item = await fetchTikTokDownload(input);
         if (!item.download && !item.downloadHd) return ctx.reply('❌ *No downloadable video found for this link.*');
         const flow = setSession(ctx, { stage: 'detail', results: [item], selectedIndex: 0 });
         return detailCard(ctx, flow, 0);
