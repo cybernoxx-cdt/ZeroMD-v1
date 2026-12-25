@@ -118,45 +118,40 @@ async function getCartoonsDetails(url) {
 // --- shared delivery -------------------------------------------------------
 const limitOverloadText = (title, sizeBytes, directUrl) =>
   '🚫 *LIMIT OVERLOAD*\n🎬 *Title:* `' + clean(title, 100) + '`\n📦 *Size:* `' + formatBytes(sizeBytes) + '`\n_The file is over the 2 GB limit for WhatsApp. Download it directly:_\n' + directUrl + '\n\n' + FOOTER;
-const statusTextFor = (title, quality) =>
-  '⏳ *PREPARING YOUR DOWNLOAD*\n🎬 *Title:* `' + clean(title, 90) + '`\n🎥 *Quality:* `' + clean(quality.label, 40) + '`\n📦 *Size:* `' + clean(quality.size || 'Unknown', 24) + '`\n_Resolving the direct link…_\n\n' + FOOTER;
 
+// Silent delivery (batch 47): no Preparing/Downloading/Done text messages —
+// the ⏳ react marks the download, the Complete sticker marks success.
+async function react(c, emoji) {
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
+  try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
+}
 async function deliverCartoons(c, flow, qIndex) {
   const quality = flow.qualities?.[qIndex];
   if (!quality) { await c.reply('❌ *Sinhala Cartoons Failed*\nThat episode is no longer available. Run `.sinhalacartoons ' + clean(flow.query || '', 40) + '` again.'); return; }
+  await react(c, '⏳');
   const title = flow.pick.title || flow.details?.title || 'Sinhala Cartoon';
-  const statusMsg = await c.reply(statusTextFor(title, quality));
-  const editStatus = (text) => c.sock.sendMessage(c.jid, { text }, { edit: statusMsg.key }).catch(() => {});
   try {
     // Telegram option: a Telegram post, not a direct file — show the link
     // as text (Pupil pattern), never a fake file.
     if (quality.raw?.telegram) {
-      await c.sock.sendMessage(c.jid, { text: '*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + quality.raw.telegram + '\n\n' + FOOTER }, { edit: statusMsg.key });
+      await c.reply('*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + quality.raw.telegram + '\n\n' + FOOTER);
       return;
     }
     const direct = quality.raw?.direct || null;
     if (!direct) {
-      await editStatus('❌ *Sinhala Cartoons Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another episode.');
+      await c.reply('❌ *Sinhala Cartoons Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another episode.');
       return;
     }
     if (quality.sizeBytes && quality.sizeBytes > MAX_BYTES) {
-      await editStatus(limitOverloadText(title, quality.sizeBytes, direct));
+      await c.reply(limitOverloadText(title, quality.sizeBytes, direct));
       return;
     }
     const guessName = title + ' ' + quality.label;
-    const lastProgress = { at: 0, pct: -1 };
     const dlFile = await downloadWithRetry(direct, {
       allowPrivate: isLoopbackUrl(direct),
-      onProgress: async ({ percent, downloaded, total }) => {
-        const now = Date.now();
-        if (now - lastProgress.at < 5000 && Math.floor(percent / 5) === Math.floor(lastProgress.pct / 5)) return;
-        lastProgress.at = now; lastProgress.pct = percent;
-        const bar = '█'.repeat(Math.floor(percent / 10)) + '░'.repeat(10 - Math.floor(percent / 10));
-        await editStatus('⬇️ *Downloading…* (' + clean(quality.label, 40) + ')\n\n' + bar + ' ' + Math.floor(percent) + '%\n' + formatBytes(downloaded) + ' / ' + formatBytes(total));
-      },
     }).catch(async (e) => {
       if (e?.code === 'LIMIT_OVER' || e?.code === 'DECLARED_OVER' || (e?.declared && e.declared > MAX_BYTES)) {
-        await editStatus(limitOverloadText(title, Number(e.declared) || quality.sizeBytes || 0, direct));
+        await c.reply(limitOverloadText(title, Number(e.declared) || quality.sizeBytes || 0, direct));
         return null;
       }
       throw e;
@@ -167,11 +162,10 @@ async function deliverCartoons(c, flow, qIndex) {
     const fileName = sanitizeFileName(title + ' ' + quality.label + '.' + kind.ext, title);
     const caption = '🎬 *' + clean(title, 140) + '*\n🎥 *Quality:* `' + clean(quality.label, 40) + '`\n📦 *Size:* `' + formatBytes(dlFile.size) + '`\n\n' + FOOTER;
     await c.sock.sendMessage(c.jid, { document: { url: dlFile.path }, mimetype: kind.mimetype, fileName, caption }, { quoted: c.m });
-    await editStatus('✅ *Done* — `' + clean(fileName, 80) + '` (`' + formatBytes(dlFile.size) + '`)');
-    await sendCompleteReaction(c.sock, c.jid, c.m.key).catch(() => {});
+    await react(c, '✅');
     await unlink(dlFile.path).catch(() => {});
   } catch (e) {
-    await editStatus('❌ *Sinhala Cartoons Failed*\n' + clean(e?.message || 'Unknown error', 220));
+    await c.reply('❌ *Sinhala Cartoons Failed*\n' + clean(e?.message || 'Unknown error', 220));
   }
 }
 

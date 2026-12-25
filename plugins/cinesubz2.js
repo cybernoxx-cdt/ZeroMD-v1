@@ -404,7 +404,7 @@ async function resolveSelected(c, session, selected) {
   return { url: direct, quality, size: sanitizeCineSubzSize(selected.size || sizeOf(selected), selected.quality || qualityName(selected)), name: clean(session.title || 'CineSubz Video', 100) };
 }
 async function sendSelected(c, session, selected) {
-  await say(c, '⏳ *' + bold(session.title) + '*\n🎥 Quality: ' + bold(selected.quality) + '\n🔗 Resolving direct MP4 link…');
+  await react(c, '⏳');
   const media = await resolveSelected(c, session, selected);
   const fileName = clean(media.name, 90).replace(/[\\/:*?"<>|]/g, '_') + '.mp4';
   const caption = '🎬 *' + clean(session.title, 140) + '*\n🎥 *Quality:* ' + clean(media.quality, 100) +
@@ -412,7 +412,7 @@ async function sendSelected(c, session, selected) {
   // Batch 42: the old code reacted ⬆️ even when the upload failed — the lib
   // already sent the honest failure text, so the react must match the result.
   const delivery = await sendCineSubzVideo(c.sock, c.jid, c.m, media, fileName, caption, session.detailPoster || posterFrom(session));
-  await react(c, delivery.sent ? '⬆️' : '⚠️');
+  await react(c, delivery.sent ? '✅' : '⚠️');
   return delivery;
 }
 // One season-episode attempt: resolve + send. Batch 42 retry target.
@@ -448,7 +448,7 @@ async function prepareSeason(c, session, season) {
 async function deliverSeason(c, session, quality) {
   let sent = 0;
   const failed = [];
-  await say(c, '📦 *Season ' + clean(session.season.number, 8) + ' delivery starting…*\n🎥 Quality: ' + bold(quality.quality) + '\n📺 Episodes: ' + session.prepared.length);
+  await react(c, '⬇️');
   for (const entry of session.prepared) {
     // Batch 42: one attempt + one retry of the WHOLE attempt (resolve +
     // send); a too-large file is never retried.
@@ -469,8 +469,8 @@ async function deliverSeason(c, session, quality) {
   const report = ['*📦 SEASON DELIVERY REPORT*', '🎥 Quality: ' + bold(quality.quality), '✅ Sent: ' + sent + '/' + session.prepared.length];
   if (failed.length) report.push('❌ Failed: ' + failed.length, ...failed.slice(0, 12).map(x => '• ' + x));
   report.push(FOOTER);
-  await react(c, '⬆️');
-  await say(c, report.join('\n'));
+  await react(c, failed.length ? '⚠️' : '✅');
+  if (failed.length) await say(c, report.join('\n'));
 }
 async function showEpisodePage(c, session, page = 0) {
   const pageSize = 8;

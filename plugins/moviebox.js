@@ -467,9 +467,6 @@ async function deliverTrailer(c, session) {
     return say(c, '*🎬 No trailer available for this title.*');
   }
   await react(c, '⬇️');
-  // Short status message only: movie name in a quote, the upload line in
-  // backticks, and the credit line below — no long PREPARING block.
-  await say(c, '> 🎞️ *' + clean(session.title || 'Movie', 120) + '*\n> `🍿 Uploading trailer to WhatsApp…`\n\n' + POWERED_BY);
   const buffer = await downloadTrailer(trailerUrl);
   const fileName = cleanFileName((session.title || 'MovieBox Trailer') + ' - Trailer.mp4');
   // Short caption in the same style as the status message: movie name in

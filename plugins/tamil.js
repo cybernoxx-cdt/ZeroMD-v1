@@ -39,8 +39,6 @@ const API_KEY = process.env.SUPUN_API_KEY || '';
 const TTL = 15 * 60 * 1000;
 const PAGE_SIZE = 10;
 const MAX_QUALITY_BUTTONS = 4;
-const PROGRESS_EDIT_MIN_MS = 5000;
-const PROGRESS_EDIT_MIN_PCT = 5;
 const sessions = new Map();
 // Per-action in-flight picks (multi-selection): keyed
 // `${sessionId}:${stage}:${index}` so only the SAME pick is deduped —
@@ -374,21 +372,6 @@ function detailsCaption(info) {
   return lines.join('\n');
 }
 
-function progressText(seen, total, startedAt, label) {
-  const elapsed = Math.max(1, Date.now() - startedAt);
-  const speed = seen / (elapsed / 1000);
-  const speedText = formatBytes(speed) + '/s';
-  const head = '⬇️ *Downloading…*' + (label ? ' `(' + label + ')`' : '');
-  if (total) {
-    const pct = Math.min(100, Math.round((seen / total) * 100));
-    const filled = Math.round(pct / 10);
-    const bar = '█'.repeat(filled) + '░'.repeat(10 - filled);
-    const eta = speed > 0 ? ' • `ETA ' + formatDuration(((total - seen) / speed) * 1000) + '`' : '';
-    return head + '\n\n`' + bar + ' ' + pct + '%`\n`' + formatBytes(seen) + ' / ' + formatBytes(total) + '` • `' + speedText + '`' + eta;
-  }
-  return head + '\n\n`' + formatBytes(seen) + '` downloaded • `' + speedText + '`';
-}
-
 function formatDuration(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return s + 's';
@@ -565,19 +548,8 @@ async function deliverQuality(c, session, index) {
   const actionKey = session.id + ':q:' + (index + 1);
   if (inFlight.has(actionKey)) return true;
   inFlight.add(actionKey);
-  // ONE status message for the whole delivery — created first, then edited
-  // through every state (checking → downloading → done / failed / limit),
-  // so progress and the result never arrive as separate messages.
-  let statusMsg = null;
-  const editStatus = async (text) => {
-    try {
-      if (!statusMsg) statusMsg = await c.sock.sendMessage(c.jid, { text }, { quoted: c.m });
-      else await c.sock.sendMessage(c.jid, { text, edit: statusMsg.key });
-    } catch {}
-  };
   try {
     await react(c, '⏳');
-    await editStatus('⏳ *Checking download link…*');
     // The /dl response is resolved live at tap time — but the file it
     // points at may since have been deleted from the CDN, and the API's
     // `verified` flag does not re-check liveness. Proven live Dec 20:
@@ -587,7 +559,7 @@ async function deliverQuality(c, session, index) {
     let dl = parseDl(await api('/dl', { url: info.url }));
     let choice = resolveChoice(info, dl, index);
     if (!choice?.finalUrl) {
-      await editStatus('❌ *Tamil Movie Failed*\nThe API did not return a download link for `' + picked.quality + '`.\n\nTry another quality.');
+      await say(c, '❌ *Tamil Movie Failed*\nThe API did not return a download link for `' + picked.quality + '`.\n\nTry another quality.');
       return true;
     }
     let live = await checkLinkLive(choice.finalUrl, isLoopbackUrl(choice.finalUrl));
@@ -627,7 +599,7 @@ async function deliverQuality(c, session, index) {
       // Every resolved link for this movie is gone from the CDN. No code
       // can download a file that no longer exists — say so plainly
       // instead of faking a download start and failing after it.
-      await editStatus('❌ *Tamil Movie Failed*\nThe download links for `' + clean(info.title, 90) + '` are no longer available on the server (HTTP 404).\n\nTry another movie, or check again later — the source may re-upload it.');
+      await say(c, '❌ *Tamil Movie Failed*\nThe download links for `' + clean(info.title, 90) + '` are no longer available on the server (HTTP 404).\n\nTry another movie, or check again later — the source may re-upload it.');
       return true;
     }
     const deliveredQuality = switched ? switched.quality : picked.quality;
@@ -636,28 +608,15 @@ async function deliverQuality(c, session, index) {
     // Over the 2 GB WhatsApp document cap — do NOT fake a send. The
     // direct link goes as text so the user can still get the file.
     if (sizeBytes && sizeBytes > MAX_BYTES) {
-      await editStatus(limitOverloadText(fileName, sizeBytes, choice.finalUrl));
+      await say(c, limitOverloadText(fileName, sizeBytes, choice.finalUrl));
       return true;
     }
-    let lastEditAt = 0;
-    let lastPct = -1;
-    const onProgress = (seen, totalBytes, startedAt) => {
-      const now = Date.now();
-      const pct = totalBytes ? Math.min(100, Math.round((seen / totalBytes) * 100)) : -1;
-      const due = totalBytes
-        ? (now - lastEditAt >= PROGRESS_EDIT_MIN_MS && pct - lastPct >= PROGRESS_EDIT_MIN_PCT)
-        : (now - lastEditAt >= PROGRESS_EDIT_MIN_MS);
-      if (!due) return;
-      lastEditAt = now;
-      lastPct = pct;
-      void editStatus(progressText(seen, totalBytes, startedAt, deliveredQuality));
-    };
     let dlFile = null;
     try {
-      dlFile = await downloadWithRetry(choice.finalUrl, { onProgress, allowPrivate: isLoopbackUrl(choice.finalUrl) });
+      dlFile = await downloadWithRetry(choice.finalUrl, { allowPrivate: isLoopbackUrl(choice.finalUrl) });
     } catch (e) {
       if (e?.message === 'LIMIT_OVER' || e?.declared) {
-        await editStatus(limitOverloadText(fileName, Number(e.declared) || sizeBytes || 0, choice.finalUrl));
+        await say(c, limitOverloadText(fileName, Number(e.declared) || sizeBytes || 0, choice.finalUrl));
         return true;
       }
       throw e;
@@ -670,7 +629,6 @@ async function deliverQuality(c, session, index) {
       await c.sock.sendMessage(c.jid, {
         document: { url: dlFile.path }, mimetype: 'video/mp4', fileName, caption
       }, { quoted: c.m });
-      await editStatus('✅ *Done* — `' + clean(fileName, 80) + '` (`' + formatBytes(dlFile.size) + '`)');
       await react(c, '✅');
     } finally {
       if (dlFile?.path) await unlink(dlFile.path).catch(() => {});
@@ -678,7 +636,7 @@ async function deliverQuality(c, session, index) {
     return true;
   } catch (error) {
     console.error('[TAMIL] Quality:', error?.message || error);
-    await editStatus('❌ *Tamil Movie Failed*\n' + clean(error?.message || 'Unknown error', 220));
+    await say(c, '❌ *Tamil Movie Failed*\n' + clean(error?.message || 'Unknown error', 220));
     return true;
   } finally {
     inFlight.delete(actionKey);

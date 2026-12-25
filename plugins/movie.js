@@ -892,50 +892,40 @@ function czCaption(title, quality) {
 }
 async function deliverCZ(c, flow, qi) {
   const quality = flow.qualities[qi];
-  const statusMsg = await say(c, '⏳ *PREPARING YOUR DOWNLOAD*\n\n'
-    + '🎬 *Title:* `' + clean(flow.pick.title, 90) + '`\n'
-    + '🎥 *Quality:* `' + clean(quality.label, 40) + '`\n'
-    + '📦 *Size:* `' + clean(quality.size || 'Unknown', 20) + '`\n\n'
-    + '_Resolving the direct link…_\n\n' + FOOTER);
   try {
+    await react(c, '⏳');
     const direct = await resolveCZ(quality);
     if (!direct) {
-      await c.sock.sendMessage(c.jid, { text: '❌ *CineSubz Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.' }, { edit: statusMsg.key });
+      await say(c, '❌ *CineSubz Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.');
       return;
     }
     const fileName = sanitizeFileName(flow.pick.title + ' ' + quality.label + '.mp4', flow.pick.title + '.mp4');
     const result = await sendCineSubzVideo(c.sock, c.jid, c.m, { url: direct, size: quality.size }, fileName, czCaption(flow.pick.title, quality), flow.pick.poster);
     if (result?.sent) {
-      await c.sock.sendMessage(c.jid, { text: '✅ *Done* — `' + clean(fileName, 80) + '`' }, { edit: statusMsg.key });
-      await react(c, '⬆️');
+      await react(c, '✅');
     }
   } catch (e) {
     console.error('[MOVIE CZ]', e?.stack || e);
-    await c.sock.sendMessage(c.jid, { text: '❌ *CineSubz Failed*\n' + clean(e?.message || 'Unknown error', 220) }, { edit: statusMsg.key }).catch(() => {});
+    await say(c, '❌ *CineSubz Failed*\n' + clean(e?.message || 'Unknown error', 220)).catch(() => {});
   }
 }
 async function deliverCZ2(c, flow, qi) {
   const quality = flow.qualities[qi];
-  const statusMsg = await say(c, '⏳ *PREPARING YOUR DOWNLOAD*\n\n'
-    + '🎬 *Title:* `' + clean(flow.pick.title, 90) + '`\n'
-    + '🎥 *Quality:* `' + clean(quality.label, 40) + '`\n'
-    + '📦 *Size:* `' + clean(quality.size || 'Unknown', 20) + '`\n\n'
-    + '_Resolving the direct link…_\n\n' + FOOTER);
   try {
+    await react(c, '⏳');
     const direct = await resolveCZ2(quality);
     if (!direct) {
-      await c.sock.sendMessage(c.jid, { text: '❌ *CineSubz 2 Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.' }, { edit: statusMsg.key });
+      await say(c, '❌ *CineSubz 2 Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.');
       return;
     }
     const fileName = sanitizeFileName(flow.pick.title + ' ' + quality.label + '.mp4', flow.pick.title + '.mp4');
     const result = await sendCineSubzVideo(c.sock, c.jid, c.m, { url: direct, size: quality.size }, fileName, czCaption(flow.pick.title, quality), flow.pick.poster);
     if (result?.sent) {
-      await c.sock.sendMessage(c.jid, { text: '✅ *Done* — `' + clean(fileName, 80) + '`' }, { edit: statusMsg.key });
-      await react(c, '⬆️');
+      await react(c, '✅');
     }
   } catch (e) {
     console.error('[MOVIE CZ2]', e?.stack || e);
-    await c.sock.sendMessage(c.jid, { text: '❌ *CineSubz 2 Failed*\n' + clean(e?.message || 'Unknown error', 220) }, { edit: statusMsg.key }).catch(() => {});
+    await say(c, '❌ *CineSubz 2 Failed*\n' + clean(e?.message || 'Unknown error', 220)).catch(() => {});
   }
 }
 // Over the 2 GB cap — do NOT fake a send. Direct link as text (tamil.js text).
@@ -971,14 +961,12 @@ async function checkLinkLive(url, allowPrivate) {
 async function deliverTamil(c, flow, qi) {
   const info = flow.details.info;
   const picked = info?.downloads?.[qi];
-  const statusMsg = await say(c, '⏳ *Checking download link…*');
-  const editStatus = (text) => c.sock.sendMessage(c.jid, { text }, { edit: statusMsg.key }).catch(() => {});
   try {
-    await editStatus('⏳ *Checking download link…*');
+    await react(c, '⏳');
     let dl = parseTamilDl(await tamilApi('dl', { url: flow.pick.url }, RESOLVE_TIMEOUT_MS));
     let choice = resolveTamilChoice(info, dl, qi);
     if (!choice?.finalUrl) {
-      await editStatus('❌ *Tamil Movie Failed*\nThe API did not return a download link for `' + clean(picked?.quality || '', 40) + '`.\n\nTry another quality.');
+      await say(c, '❌ *Tamil Movie Failed*\nThe API did not return a download link for `' + clean(picked?.quality || '', 40) + '`.\n\nTry another quality.');
       return;
     }
     let live = await checkLinkLive(choice.finalUrl, isLoopbackUrl(choice.finalUrl));
@@ -1010,37 +998,23 @@ async function deliverTamil(c, flow, qi) {
       }
     }
     if (live === 'dead') {
-      await editStatus('❌ *Tamil Movie Failed*\nThe download links for `' + clean(info.title, 90) + '` are no longer available on the server (HTTP 404).\n\nTry another movie, or check again later — the source may re-upload it.');
+      await say(c, '❌ *Tamil Movie Failed*\nThe download links for `' + clean(info.title, 90) + '` are no longer available on the server (HTTP 404).\n\nTry another movie, or check again later — the source may re-upload it.');
       return;
     }
     const deliveredQuality = switched ? switched.quality : picked.quality;
     const fileName = sanitizeFileName(choice.fileName || (info.title + ' (' + deliveredQuality + ').mp4'), info.title);
     const sizeBytes = choice.sizeBytes || picked.sizeBytes;
     if (sizeBytes && sizeBytes > MAX_BYTES) {
-      await editStatus(limitOverloadText(fileName, sizeBytes, choice.finalUrl));
+      await say(c, limitOverloadText(fileName, sizeBytes, choice.finalUrl));
       return;
     }
-    let lastEditAt = 0;
-    let lastPct = -1;
-    const onProgress = (seen, totalBytes, startedAt) => {
-      const now = Date.now();
-      const pct = totalBytes ? Math.min(100, Math.round((seen / totalBytes) * 100)) : -1;
-      const due = totalBytes
-        ? (now - lastEditAt >= 5000 && pct - lastPct >= 5)
-        : (now - lastEditAt >= 5000);
-      if (!due) return;
-      lastEditAt = now; lastPct = pct;
-      const bar = totalBytes
-        ? '`' + '█'.repeat(Math.round(pct / 10)) + '░'.repeat(10 - Math.round(pct / 10)) + ' ' + pct + '%`\n`' + formatBytes(seen) + ' / ' + formatBytes(totalBytes) + '`'
-        : '`' + formatBytes(seen) + '` downloaded';
-      void editStatus('⬇️ *Downloading…* (' + deliveredQuality + ')\n\n' + bar);
-    };
+
     let dlFile = null;
     try {
-      dlFile = await downloadWithRetry(choice.finalUrl, { onProgress, allowPrivate: isLoopbackUrl(choice.finalUrl) });
+      dlFile = await downloadWithRetry(choice.finalUrl, { allowPrivate: isLoopbackUrl(choice.finalUrl) });
     } catch (e) {
       if (e?.message === 'LIMIT_OVER' || e?.declared) {
-        await editStatus(limitOverloadText(fileName, Number(e.declared) || sizeBytes || 0, choice.finalUrl));
+        await say(c, limitOverloadText(fileName, Number(e.declared) || sizeBytes || 0, choice.finalUrl));
         return;
       }
       throw e;
@@ -1054,7 +1028,7 @@ async function deliverTamil(c, flow, qi) {
       await c.sock.sendMessage(c.jid, {
         document: { url: dlFile.path }, mimetype: 'video/mp4', fileName, caption,
       }, { quoted: c.m });
-      await editStatus('✅ *Done* — `' + clean(fileName, 80) + '` (`' + formatBytes(dlFile.size) + '`)');
+
       await react(c, '✅');
       await unlink(dlFile.path).catch(() => {});
     } catch (e) {
@@ -1063,12 +1037,12 @@ async function deliverTamil(c, flow, qi) {
     }
   } catch (e) {
     console.error('[MOVIE TAMIL]', e?.stack || e);
-    await editStatus('❌ *Tamil Movie Failed*\n' + clean(e?.message || 'Unknown error', 220));
+    await say(c, '❌ *Tamil Movie Failed*\n' + clean(e?.message || 'Unknown error', 220));
   }
 }
 async function deliverPupil(c, flow, qi) {
   const option = flow.details.info.downloads[qi];
-  const statusMsg = await say(c, '> 🎞️ *' + clean(flow.pick.title, 120) + '*\n> `🍿 Uploading to WhatsApp…`\n\n' + FOOTER);
+
   try {
     await react(c, '⬇️');
     // Call dl at delivery time so the signed token is fresh.
@@ -1080,13 +1054,13 @@ async function deliverPupil(c, flow, qi) {
     if (!downloadUrl) throw new Error('No direct download link for this option.');
     // Telegram options are posts, not files — say where to get it instead.
     if (!isPupilDirect(downloadUrl)) {
-      await c.sock.sendMessage(c.jid, { text: '*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + downloadUrl + '\n\n' + FOOTER }, { edit: statusMsg.key });
+      await say(c, '*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + downloadUrl + '\n\n' + FOOTER);
       return;
     }
     const sizeText = option.size || chosen?.size || dl.size || '';
     const sizeBytes = parsePupilSize(sizeText);
     if (sizeBytes > MAX_BYTES) {
-      await c.sock.sendMessage(c.jid, { text: '⚠️ File size too large. This video is over WhatsApp’s 2 GB upload limit.\n\nPlease select a smaller quality or a file under 2 GB.' }, { edit: statusMsg.key });
+      await say(c, '⚠️ File size too large. This video is over WhatsApp’s 2 GB upload limit.\n\nPlease select a smaller quality or a file under 2 GB.');
       return;
     }
     const fileName = sanitizeFileName(chosen?.filename || dl.filename || (flow.pick.title || 'PupilVideo Movie') + '.mp4', flow.pick.title || 'PupilVideo Movie');
@@ -1106,7 +1080,7 @@ async function deliverPupil(c, flow, qi) {
       logger: console,
     });
     if (result?.sent) {
-      await c.sock.sendMessage(c.jid, { text: '✅ *Done* — `' + clean(fileName, 80) + '`' }, { edit: statusMsg.key });
+
       await react(c, '✅');
       return;
     }
@@ -1122,10 +1096,10 @@ async function deliverPupil(c, flow, qi) {
       'upload-verify-failed': '⚠️ The upload to WhatsApp did not complete, so the movie was not sent. Please try again — the bot will re-upload it.',
       'download-failed': '⚠️ The download failed. Please try again.',
     }[result?.reason || ''] || '⚠️ WhatsApp couldn’t upload this video right now. Please try again later or select another quality.';
-    await c.sock.sendMessage(c.jid, { text: reasonText }, { edit: statusMsg.key });
+    await say(c, reasonText);
   } catch (e) {
     console.error('[MOVIE PUPIL]', e?.stack || e);
-    await c.sock.sendMessage(c.jid, { text: '❌ *PupilVideo Failed*\n' + clean(e?.message || 'Unknown error', 220) }, { edit: statusMsg.key }).catch(() => {});
+    await say(c, '❌ *PupilVideo Failed*\n' + clean(e?.message || 'Unknown error', 220)).catch(() => {});
   }
 }
 // --- shared DKX deliverer (Baiscopes / Cinemx / Cartoon / SinhalaSub) ----
@@ -1139,16 +1113,11 @@ async function deliverPupil(c, flow, qi) {
 async function deliverDkx(c, flow, qi) {
   const quality = flow.qualities[qi];
   const srcName = SRC_NAME[flow.pick.source] || flow.pick.source;
-  const statusMsg = await say(c, '⏳ *PREPARING YOUR DOWNLOAD*\n\n'
-    + '🎬 *Title:* `' + clean(flow.pick.title, 90) + '`\n'
-    + '🎥 *Quality:* `' + clean(quality.label, 40) + '`\n'
-    + '📦 *Size:* `' + clean(quality.size || 'Unknown', 20) + '`\n\n'
-    + '_Resolving the direct link…_\n\n' + FOOTER);
-  const editStatus = (text) => c.sock.sendMessage(c.jid, { text }, { edit: statusMsg.key }).catch(() => {});
   try {
+    await react(c, '⏳');
     // Telegram option: a post, not a file — point at it like Pupil does.
     if (quality.raw.telegram) {
-      await c.sock.sendMessage(c.jid, { text: '*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + quality.raw.telegram + '\n\n' + FOOTER }, { edit: statusMsg.key });
+      await say(c, '*📺 Telegram option*\n\nThis option is a Telegram post, not a direct file. Open it in Telegram to download the movie:\n' + quality.raw.telegram + '\n\n' + FOOTER);
       return;
     }
     let direct = String(quality.raw.direct || '');
@@ -1163,36 +1132,22 @@ async function deliverDkx(c, flow, qi) {
       supunFileName = String(dl?.fileName || dl?.result?.fileName || '');
     }
     if (!direct) {
-      await editStatus('❌ *' + srcName + ' Failed*\nNo direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.');
+      await say(c, '❌ *' + srcName + ' Failed*\nNo direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.');
       return;
     }
     const baseName = String(quality.raw.fileName || supunFileName || (flow.pick.title + ' ' + quality.label)).replace(/\.[a-z0-9]{2,5}$/i, '');
     const guessName = sanitizeFileName(baseName + '.mp4', flow.pick.title);
     if (quality.sizeBytes && quality.sizeBytes > MAX_BYTES) {
-      await editStatus(limitOverloadText(guessName, quality.sizeBytes, direct));
+      await say(c, limitOverloadText(guessName, quality.sizeBytes, direct));
       return;
     }
-    let lastEditAt = 0;
-    let lastPct = -1;
-    const onProgress = (seen, totalBytes, startedAt) => {
-      const now = Date.now();
-      const pct = totalBytes ? Math.min(100, Math.round((seen / totalBytes) * 100)) : -1;
-      const due = totalBytes
-        ? (now - lastEditAt >= 5000 && pct - lastPct >= 5)
-        : (now - lastEditAt >= 5000);
-      if (!due) return;
-      lastEditAt = now; lastPct = pct;
-      const bar = totalBytes
-        ? '`' + '█'.repeat(Math.round(pct / 10)) + '░'.repeat(10 - Math.round(pct / 10)) + ' ' + pct + '%`\n`' + formatBytes(seen) + ' / ' + formatBytes(totalBytes) + '`'
-        : '`' + formatBytes(seen) + '` downloaded';
-      void editStatus('⬇️ *Downloading…* (' + quality.label + ')\n\n' + bar);
-    };
+
     let dlFile = null;
     try {
-      dlFile = await downloadWithRetry(direct, { onProgress, allowPrivate: isLoopbackUrl(direct) });
+      dlFile = await downloadWithRetry(direct, { allowPrivate: isLoopbackUrl(direct) });
     } catch (e) {
       if (e?.message === 'LIMIT_OVER' || e?.declared) {
-        await editStatus(limitOverloadText(guessName, Number(e.declared) || quality.sizeBytes || 0, direct));
+        await say(c, limitOverloadText(guessName, Number(e.declared) || quality.sizeBytes || 0, direct));
         return;
       }
       throw e;
@@ -1209,7 +1164,7 @@ async function deliverDkx(c, flow, qi) {
       await c.sock.sendMessage(c.jid, {
         document: { url: dlFile.path }, mimetype: detected.mimetype, fileName, caption,
       }, { quoted: c.m });
-      await editStatus('✅ *Done* — `' + clean(fileName, 80) + '` (`' + formatBytes(dlFile.size) + '`)');
+
       await react(c, '✅');
       await unlink(dlFile.path).catch(() => {});
     } catch (e) {
@@ -1218,7 +1173,7 @@ async function deliverDkx(c, flow, qi) {
     }
   } catch (e) {
     console.error('[MOVIE DKX]', e?.stack || e);
-    await editStatus('❌ *' + srcName + ' Failed*\n' + clean(e?.message || 'Unknown error', 220));
+    await say(c, '❌ *' + srcName + ' Failed*\n' + clean(e?.message || 'Unknown error', 220));
   }
 }
 const DELIVERERS = { cz: deliverCZ, cz2: deliverCZ2, tamil: deliverTamil, pupil: deliverPupil, baiscopes: deliverDkx, cinemx: deliverDkx, cartoon: deliverDkx, sinhalasub: deliverDkx, sinhalaCartoons: deliverDkx };

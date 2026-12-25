@@ -209,48 +209,41 @@ async function resolveSupunDl(linksUrl) {
 // --- shared delivery -------------------------------------------------------
 const limitOverloadText = (title, sizeBytes, directUrl) =>
   '🚫 *LIMIT OVERLOAD*\n🎬 *Title:* `' + clean(title, 100) + '`\n📦 *Size:* `' + formatBytes(sizeBytes) + '`\n_The file is over the 2 GB limit for WhatsApp. Download it directly:_\n' + directUrl + '\n\n' + FOOTER;
-const statusTextFor = (title, quality) =>
-  '⏳ *PREPARING YOUR DOWNLOAD*\n🎬 *Title:* `' + clean(title, 90) + '`\n🎥 *Quality:* `' + clean(quality.label, 40) + '`\n📦 *Size:* `' + clean(quality.size || 'Unknown', 24) + '`\n_Resolving the direct link…_\n\n' + FOOTER;
 
-// Deliver one quality: status message, resolve, 2 GB check, download,
-// sniff the bytes for the real extension, send as document, done edit.
+// Deliver one quality: resolve, 2 GB check, download, sniff the bytes for
+// the real extension, send as document — silent, Complete sticker react on
+// success (batch 47: no Preparing/Downloading/Done text messages).
+async function react(c, emoji) {
+  if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
+  try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
+}
 async function deliverBaiscopes(c, flow, qIndex) {
   const quality = flow.qualities?.[qIndex];
   if (!quality) { await c.reply('❌ *Baiscopes Failed*\nThat quality is no longer available. Run `.baiscopes ' + clean(flow.query || '', 40) + '` again.'); return; }
+  await react(c, '⏳');
   const title = flow.pick.title || flow.details?.title || 'Baiscopes Movie';
-  const statusMsg = await c.reply(statusTextFor(title, quality));
-  const editStatus = (text) => c.sock.sendMessage(c.jid, { text }, { edit: statusMsg.key }).catch(() => {});
   try {
     let direct = quality.raw?.direct || null;
     let supunFileName = '';
     if (!direct && quality.raw?.supunDlUrl) {
-      await editStatus('⏳ *Checking download link…*');
       const resolved = await resolveSupunDl(quality.raw.supunDlUrl);
       direct = resolved.direct;
       supunFileName = resolved.fileName;
     }
     if (!direct) {
-      await editStatus('❌ *Baiscopes Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.');
+      await c.reply('❌ *Baiscopes Failed*\nThe resolver did not return a direct link for `' + clean(quality.label, 40) + '`.\n\nTry another quality.');
       return;
     }
     if (quality.sizeBytes && quality.sizeBytes > MAX_BYTES) {
-      await editStatus(limitOverloadText(title, quality.sizeBytes, direct));
+      await c.reply(limitOverloadText(title, quality.sizeBytes, direct));
       return;
     }
     const guessName = supunFileName || (title + ' ' + quality.label.replace(/^Download • /, ''));
-    const lastProgress = { at: 0, pct: -1 };
     const dlFile = await downloadWithRetry(direct, {
       allowPrivate: isLoopbackUrl(direct),
-      onProgress: async ({ percent, downloaded, total }) => {
-        const now = Date.now();
-        if (now - lastProgress.at < 5000 && Math.floor(percent / 5) === Math.floor(lastProgress.pct / 5)) return;
-        lastProgress.at = now; lastProgress.pct = percent;
-        const bar = '█'.repeat(Math.floor(percent / 10)) + '░'.repeat(10 - Math.floor(percent / 10));
-        await editStatus('⬇️ *Downloading…* (' + clean(quality.label, 40) + ')\n\n' + bar + ' ' + Math.floor(percent) + '%\n' + formatBytes(downloaded) + ' / ' + formatBytes(total));
-      },
     }).catch(async (e) => {
       if (e?.code === 'LIMIT_OVER' || e?.code === 'DECLARED_OVER' || (e?.declared && e.declared > MAX_BYTES)) {
-        await editStatus(limitOverloadText(title, Number(e.declared) || quality.sizeBytes || 0, direct));
+        await c.reply(limitOverloadText(title, Number(e.declared) || quality.sizeBytes || 0, direct));
         return null;
       }
       throw e;
@@ -262,11 +255,10 @@ async function deliverBaiscopes(c, flow, qIndex) {
     const fileName = sanitizeFileName(base + '.' + kind.ext, title);
     const caption = '🎬 *' + clean(title, 140) + '*\n🎥 *Quality:* `' + clean(quality.label, 40) + '`\n📦 *Size:* `' + formatBytes(dlFile.size) + '`\n\n' + FOOTER;
     await c.sock.sendMessage(c.jid, { document: { url: dlFile.path }, mimetype: kind.mimetype, fileName, caption }, { quoted: c.m });
-    await editStatus('✅ *Done* — `' + clean(fileName, 80) + '` (`' + formatBytes(dlFile.size) + '`)');
-    await sendCompleteReaction(c.sock, c.jid, c.m.key).catch(() => {});
+    await react(c, '✅');
     await unlink(dlFile.path).catch(() => {});
   } catch (e) {
-    await editStatus('❌ *Baiscopes Failed*\n' + clean(e?.message || 'Unknown error', 220));
+    await c.reply('❌ *Baiscopes Failed*\n' + clean(e?.message || 'Unknown error', 220));
   }
 }
 

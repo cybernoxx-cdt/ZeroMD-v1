@@ -767,7 +767,7 @@ async function sendMedia(c, media, episode, index, total, seriesTitle = 'CineSub
     FOOTER;
   // Try WhatsApp document delivery first. Large remote files can fail during
   // Baileys upload; preserve a usable download link instead of leaving the
-  // user with only the "Preparing" status message.
+  // user with nothing.
   // The delivery result is returned (batch 42): callers must check
   // delivery.sent — a failed upload is NOT a sent episode.
   return await sendCineSubzVideo(c.sock, c.jid, c.m, { ...media, size: sizeText || media.size }, fileName, caption, posterUrl || imageFrom([episode]));
@@ -789,22 +789,6 @@ async function attemptEpisode(c, session, item, quality, i, total, prevMedia = n
 }
 async function downloadOne(c, session, option) {
   await react(c, '⬇️');
-  const title = clean(session.title || option?.title || 'Episode', 140);
-  const quality = clean(qualityLabel(option), 120);
-  const size = sizeLabel(option);
-  const statusLines = [
-    '⏳ *PREPARING YOUR DOWNLOAD*',
-    '',
-    '🎬 *Title:* ' + title,
-    '🎥 *Quality:* ' + quality,
-    ...(size ? ['💾 *File size:* ' + clean(size, 30)] : []),
-    '',
-    '📤 Uploading the MP4 file to WhatsApp…',
-    'Please wait while the upload is being completed.',
-    '',
-    FOOTER
-  ];
-  await say(c, statusLines.join('\n'));
   const type = session.mode === 'movie_quality' ? 'movie' : 'episode';
   // One attempt + one retry (alternate link first, else a fresh resolve).
   // Batch 42: a failed upload used to react ⬆️ as if it had sent.
@@ -826,7 +810,7 @@ async function downloadOne(c, session, option) {
   }
   // The lib already sent the honest failure text; the react must not claim
   // success for a file that never arrived.
-  await react(c, outcome.delivery?.sent ? '⬆️' : '⚠️');
+  await react(c, outcome.delivery?.sent ? '✅' : '⚠️');
 }
 async function mapLimit(items, limit, worker) {
   const output = new Array(items.length);
@@ -890,7 +874,6 @@ async function deliverSeason(c, session, quality) {
   const startAt = Math.max(0, Math.min(total, Number(session.lastDelivered || session.cancelledAt || 0)));
   cancelledSeasons.delete(cancelKey);
   await react(c, '⬇️');
-  await say(c, '📦 *Starting Season ' + clean(session.season.season_no, 10) + ' MP4 delivery…*\n🎥 Quality: ' + bold(quality.label) + '\n📺 Remaining files: *' + (total - startAt) + '/' + total + '*\n\nFiles are sent one by one. Keep the chat open.');
   let sent = 0, failed = [];
   for (let i = startAt; i < total; i++) {
     if (cancelledSeasons.has(cancelKey)) {
@@ -937,8 +920,9 @@ async function deliverSeason(c, session, quality) {
     if (i < total - 1) await new Promise(resolve => setTimeout(resolve, 1200));
   }
   await react(c, failed.length ? '⚠️' : '✅');
+  if (!failed.length) return;
   const summary = ['*╭━━〔 📦 SEASON DELIVERY REPORT 〕━━╮*', '📺 *Season:* ' + bold(session.season.season_no), '🎥 *Quality:* ' + bold(quality.label), '✅ *Sent:* ' + bold(sent + '/' + total)];
-  if (failed.length) summary.push('❌ *Failed:* ' + bold(failed.length), ...failed.slice(0, 15).map(x => '• ' + x));
+  summary.push('❌ *Failed:* ' + bold(failed.length), ...failed.slice(0, 15).map(x => '• ' + x));
   summary.push(FOOTER);
   await say(c, summary.join('\n'));
 }

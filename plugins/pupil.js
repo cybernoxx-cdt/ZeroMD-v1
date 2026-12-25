@@ -949,9 +949,6 @@ function cleanFileName(name, fallback = 'PupilVideo Movie.mp4') {
 
 async function deliverOption(c, session, option) {
   await react(c, '⬇️');
-  // Short status message only: movie name in a quote, the upload line in
-  // backticks, and the credit line below — no long PREPARING block.
-  await say(c, '> 🎞️ *' + clean(session.title || 'Movie', 120) + '*\n> `🍿 Uploading to WhatsApp…`\n\n' + POWERED_BY);
   // Call dl at delivery time so the signed token in the download URL is fresh.
   const body = await api('dl', { url: session.url });
   const dl = parseDlResponse(body);
