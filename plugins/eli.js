@@ -108,10 +108,25 @@
 //   - Chat answers get a RANDOM STICKER react (batch 33 mechanism,
 //     via a __setResponseSticker test seam). Emoji reacts stay removed.
 //   - Footer is now `> 🤖 ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ` (quote + bot emoji).
+// Batch 53 (Dec 26): baileys 0.2.4. Addition 2 — the season/quality
+// ask card is a real aiRich card first (table + suggest pills),
+// html-rich then text as fallbacks. Addition 3 — Eli understanding:
+// the movie branch is gated on the parsed object (not on a request
+// word — "ewanna" was missing and Breaking Bad fell to chat and got
+// a copyright refusal), a question is never a download, the intent
+// scorer can never hand a movie request to an adult plugin (the
+// `*search` alias-substring hole that sent Cinesubz asks to XNXX),
+// and a Gemini thinking step parses low-confidence requests into
+// structured intent (keyword parse stays first — Gemini only runs
+// when the keywords are unsure, so the fast path stays fast).
+// Addition 4 — reply-to-a-link: replying to a message that holds a
+// link with an Eli download request downloads THAT link (the URL is
+// read from the quoted message, never guessed).
 import { getAiChatOn, saveAiChatOn } from '../lib/aichat.js';
 import { getChatMemory, recordChatTurn, getRecentAsks, recordAsk, isEliSentId, getPendingMovie, setPendingMovie, clearPendingMovie } from '../lib/elimemory.js';
 import { getChatMode, MODE_PERSONAS } from '../lib/chatmode.js';
 import { sendHtmlRich } from '../lib/html-rich.js';
+import { sendAiRich } from '../lib/ai-rich.js';
 import { extractPhoneNumber } from '../lib/phone-number.js';
 import { sendResponseSticker } from '../lib/reaction-stickers.js';
 
@@ -219,6 +234,55 @@ function platformOf(url) {
   return 'aiodl';
 }
 
+// --- reply-to-a-link (batch 53, addition 4) --------------------------------
+// When the user REPLIES to a message that contains a link and types an
+// Eli download request ("Eli meka aram dennnako"), the word "meka"
+// (this) refers to the link in the QUOTED message. The URL lives in
+// the quoted text first, then a caption, then the link-preview fields
+// (extendedTextMessage.matchedText / canonicalUrl), then an ad reply's
+// sourceUrl, then any URL anywhere in the quoted JSON. The quoted
+// message may be from ANYONE — the sender does not matter, the link
+// does. Returns the quoted message object (unwrapped) or null.
+export function getQuotedMessage(m) {
+  const quoted = unwrapMessage(m?.message)?.extendedTextMessage?.contextInfo?.quotedMessage;
+  return quoted ? unwrapMessage(quoted) : null;
+}
+export function extractQuotedUrl(m) {
+  const q = getQuotedMessage(m);
+  if (!q) return null;
+  const candidates = [
+    q?.conversation,
+    q?.extendedTextMessage?.text,
+    q?.extendedTextMessage?.matchedText,
+    q?.extendedTextMessage?.canonicalUrl,
+    q?.imageMessage?.caption,
+    q?.videoMessage?.caption,
+    q?.documentMessage?.caption,
+    q?.extendedTextMessage?.contextInfo?.externalAdReply?.sourceUrl,
+    q?.imageMessage?.contextInfo?.externalAdReply?.sourceUrl,
+    q?.videoMessage?.contextInfo?.externalAdReply?.sourceUrl,
+    q?.documentMessage?.contextInfo?.externalAdReply?.sourceUrl,
+    q?.contextInfo?.externalAdReply?.sourceUrl,
+  ];
+  for (const c of candidates) {
+    const url = extractUrl(c);
+    if (url) return url;
+  }
+  // Last resort: any URL-shaped string anywhere in the quoted JSON (a
+  // link-preview card, a forwarded caption, an odd client shape) —
+  // EXCLUDING WhatsApp's own media hosts (mmg.whatsapp.net / fbcdn):
+  // those are attachments, not links the user sent.
+  try {
+    const all = String(JSON.stringify(q)).match(/https?:\/\/[^\s"'\\]+/gi) || [];
+    for (const u of all) {
+      const clean = u.replace(TRAILING_PUNCT, '');
+      if (/whatsapp\.net|fbcdn\.net/i.test(clean)) continue;
+      return clean;
+    }
+  } catch {}
+  return null;
+}
+
 // --- intent parsing (addition 2: smart therum ganima) ----------------------
 // Media type + quality in PLAIN WORDS. Audio is checked first so
 // "me video eke audio eka" (the audio OF this video) reads as audio.
@@ -253,9 +317,9 @@ export function parseIntent(text) {
 // honest "which one?" reply; a low-confidence request falls through
 // to chat instead of calling the wrong plugin.
 const PROFILE_PIC_WORDS = /\b(profile\s+pic\w*|profile\s+picture|pfp|avatar)\b|\b(dp|pp)\b/i;
-const MOVIE_SOURCE_RE = /\b(cinesubz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil)\b/i;
+const MOVIE_SOURCE_RE = /\b(cinesubz|cine\s*subz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil)\b/i;
 const MOVIE_SOURCE_MAP = [
-  [/cinesubz|cz2?/i, 'cinesubz'],
+  [/cinesubz|cine\s*subz|cz2?/i, 'cinesubz'],
   [/pupil/i, 'pupil'],
   [/baiscopes/i, 'baiscopes'],
   [/sinhala\s*cartoons?/i, 'sinhalacartoons'],
@@ -292,6 +356,60 @@ export function thinkRequest(text) {
     || (object !== 'profile-picture' && Boolean(extractSongTitle(s)));
   const confidence = object && hasTarget ? 'high' : object ? 'medium' : 'low';
   return { object, phone, url, source, quality: intent.quality, confidence };
+}
+
+// --- Gemini thinking (batch 53, addition 3) ------------------------------
+// The keyword thinker above is fast and deterministic — it stays the
+// FIRST parse, and a high-confidence keyword parse never calls Gemini
+// (batch 51 speed: no extra network on the common path). Gemini runs
+// ONLY when the keyword parse is low-confidence AND the text looks
+// like a request (a download verb) AND is not a question — the long
+// tail the keyword rules miss (a bare title with no category word:
+// "breaking bad eka ewanna", "kusum asana eka ewanna"). It parses
+// ROUTING ONLY: it never answers a download request itself, so a
+// download can never come back as a chat refusal. One call, short
+// prompt, 8s timeout, through the same WhiteShadow Gemini path chat
+// uses (chatAsk — mockable via __setChatAsk; the token is a GitHub
+// secret, so there is no live probe on this VM). Any failure —
+// timeout, non-JSON, bad shape, no token — returns null and route()
+// falls back to the keyword result. Never fails the request.
+const THINK_TIMEOUT_MS = 8000;
+const THINK_PROMPT = 'Parse this user request into JSON only (no other text, no markdown): {"action":"download|chat","object":"movie|song|video|profile-picture|other","target":"the title or name, or null","source":"cinesubz|pupil|sinhalacartoons|baiscopes|cinemx|tamil|other|null","season":number or null,"quality":"hd|low|null","confidence":"high|medium|low"}\nRules: a request to get/send/download/watch/listen has action=download; a question about something has action=chat; a movie or series title with no category word is still object=movie when the user asks to get it; season is the season number when stated, otherwise null.\nRequest: ';
+// A think call needs something to parse: the text minus the request
+// verbs and the "this" pronouns must leave at least one real word.
+// "meka aran dennnako" has no target at all — Gemini could only guess,
+// so it goes straight to chat and no call is spent on it.
+const THINK_STRIP_RE = /\b(ewanna|evanna|ewapan|denna|den+n+ako|aram|ganna|onna|send|download|play|watch|get|give|meka|me|mata|mage|eka|ekak|please|pls|podda(k)?|tika|aran|ehema)\b/gi;
+export function hasThinkTarget(text) {
+  return String(text || '').replace(/^\s*eli\s+/i, '').replace(THINK_STRIP_RE, ' ').replace(/[^a-z0-9\s]/gi, ' ').split(/\s+/).filter(w => w.length >= 2).length > 0;
+}
+export async function thinkWithGemini(text) {
+  const q = String(text || '').trim();
+  if (!q) return null;
+  let timer = null;
+  try {
+    const raw = await Promise.race([
+      chatAsk(THINK_PROMPT + q, ''),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('TIMEOUT')), THINK_TIMEOUT_MS); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    const s = typeof raw === 'string' ? raw : raw?.answer || '';
+    const json = s.match(/\{[\s\S]*\}/);
+    if (!json) return null;
+    const p = JSON.parse(json[0]);
+    if (!p || typeof p !== 'object') return null;
+    if (!['download', 'chat'].includes(p.action)) return null;
+    if (!['movie', 'song', 'video', 'profile-picture', 'other'].includes(p.object)) return null;
+    return {
+      action: p.action,
+      object: p.object,
+      target: typeof p.target === 'string' ? p.target.slice(0, 120) : null,
+      source: typeof p.source === 'string' ? p.source.toLowerCase() : null,
+      season: Number.isInteger(p.season) ? p.season : null,
+      quality: p.quality === 'hd' || p.quality === 'low' ? p.quality : null,
+      confidence: p.confidence === 'high' || p.confidence === 'medium' ? p.confidence : 'low',
+    };
+  } catch { if (timer) clearTimeout(timer); return null; }
 }
 
 // --- song detection --------------------------------------------------------
@@ -431,16 +549,42 @@ async function askChat(c, text) {
 // what it is — the old word list missed it and the request went to
 // `.song` and died on ShaggyTech (Dec 25 19:54). The source is
 // returned so route() skips the ask and goes straight to that plugin.
-const MOVIE_WORDS = /\b(movie|film|series|season|episode|teledrama|tele\s*drama)\b|movie\s+eka|film\s+eka|sinhala\s+dubbed|dubbed|dub\s+eka|cinesubz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil/i;
+const MOVIE_WORDS = /\b(movie|film|series|season|episode|teledrama|tele\s*drama)\b|movie\s+eka|film\s+eka|sinhala\s+dubbed|dubbed|dub\s+eka|cinesubz|cine\s*subz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil/i;
 const DUBBED_WORDS = /\bsinhala\s+dubbed\b|\bdubbed\b|\bdub\s+eka\b/i;
 const CARTOON_WORDS = /\b(cartoon|animation|anime)\b/i;
 const SERIES_WORDS = /\b(series|season|episode|tv\s+show|teledrama|tele\s*drama)\b/i;
 const SEASON_RE = /\bseason\s*(\d{1,2})\b|\bs(\d{1,2})\b/i;
-const MOVIE_REQUEST_RE = /\b(denna|den+n+ako|aram|give|play|watch|download|karanna|pls|please)\b|(movie|film|series|season|cartoon|animation)\s+eka(k)?\b/i;
-const MOVIE_STRIP = /\b(mata|mage|aram|den+n+ako|denna|movie|film|series|season|episode|teledrama|tele|drama|tv|show|cartoon|animation|anime|sinhala|dubbed|dub|eka|ekak|please|podda(k)?|tika|aran|hodata|lassanata|cinesubz|cz2?|pupil|baiscopes|sub|cinemx|tamil|eken|from|ekata)\b/gi;
+const MOVIE_REQUEST_RE = /\b(denna|den+n+ako|ewanna|evanna|aram|ganna|onna|give|send|play|watch|download|karanna|pls|please)\b|(movie|film|series|season|cartoon|animation)\s+eka(k)?\b/i;
+const MOVIE_STRIP = /\b(mata|mage|me|eke|eken|aram|den+n+ako|denna|ewanna|evanna|ganna|onna|meka|movie|film|series|season|episodes?|teledrama|tele|drama|tv|show|cartoon|animation|anime|sinhala|dubbed|dub|eka|ekak|please|podda(k)?|tika|aran|all|quality|hodata|lassanata|karala|karanna|cinesubz|cine|subz|cz2?|pupil|baiscopes|sub|cinemx|tamil|from|ekata)\b/gi;
+// --- question vs download (batch 53, addition 3) ------------------------
+// A QUESTION is never a download: "what is breaking bad season 2?"
+// / "breaking bad season 2 mokada?" goes to chat even though it has
+// movie words. A download request (a send/get verb, or "meka" + a
+// media word) is never a question. route() checks this FIRST — it is
+// what keeps a download from ever reaching the chat model (and its
+// copyright refusal) and a question from ever reaching a downloader.
+const QUESTION_RE = /\b(what|why|when|where|who|whom|whose|which|how|mokada|monawada|mokadda|kawda|kohomada|kiyanne|kiyanna|explain|meaning|about)\b|\?\s*$/i;
+const REQUEST_VERB_RE = /\b(ewanna|evanna|ewapan|denna|den+n+ako|aram|ganna|onna|send|download|play|watch|get|give)\b/i;
+// "meka" (this) in a reply refers to the quoted message's link
+// (addition 4) — "Eli meka aram dennnako", "Eli me video eka aram
+// dennnako". Only a download-shaped "this" counts; a question about
+// "this" stays a question.
+const THIS_RE = /\bmeka\b|\bme\s+(video|audio|song|movie|link|eka)\b/i;
+
+// Batch 53 (addition 3): no request-word requirement any more. The
+// `eli` invocation plus a movie word IS the request — the old
+// MOVIE_REQUEST_RE gate is what dropped "breaking bad ... ewanna"
+// (no listed request word) into chat, where Gemini refused it on
+// copyright. A genuine question is filtered by QUESTION_RE in route()
+// before this branch runs. Title scaffolding ("search karala" as a
+// phrase, '720p', 'all episodes', 'eke'/'eken' particles) is stripped
+// in the title pipeline so the title that reaches CineSubz is clean.
 export function parseMovieRequest(text) {
   const s = String(text || '');
-  if (!MOVIE_WORDS.test(s) || !MOVIE_REQUEST_RE.test(s)) return null;
+  // Batch 53: a question is not a movie request ("what is a movie?"
+  // stays chat) — the question guard lives here too, not only in
+  // route(), so the function itself never returns a request for one.
+  if (!MOVIE_WORDS.test(s) || QUESTION_RE.test(s)) return null;
   const seasonM = s.match(SEASON_RE);
   const season = seasonM ? Number(seasonM[1] || seasonM[2]) : null;
   const title = s
@@ -448,6 +592,8 @@ export function parseMovieRequest(text) {
     .replace(/\bseason\s*\d{1,2}\b/gi, ' ')
     .replace(/\bs\d{1,2}\b/gi, ' ')
     .replace(/\bepisode\s*\d{1,3}\b/gi, ' ')
+    .replace(/\b\d{3,4}p\b/gi, ' ')
+    .replace(/\bsearch\s+(karala|karanna)\b/gi, ' ')
     .replace(MOVIE_STRIP, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -506,6 +652,34 @@ async function askMovieChoice(c, req) {
     title: req.title, source: movieSource(req), kind: req.series ? 'series' : 'movie',
     season: req.season || null, quality: req.quality || null,
   }).catch(() => {});
+  // Batch 53 (addition 2): the ask card is a real aiRich card first —
+  // the choices as a table, the answers as suggest pills. Tapping a
+  // pill sends that text as the user's message, and the pending-answer
+  // path in onMessage completes the movie (a pill is just a fast way
+  // to type "season 2" / "720p"). Bypass Download is ON. Fallbacks:
+  // the batch-50 html-rich card, then plain text.
+  const pills = req.series
+    ? (req.quality ? ['season 1', 'season 2', 'season 3'] : ['season 1', 'season 2', 'season 3', '720p', '1080p'])
+    : ['720p', '1080p', 'hodata', 'low'];
+  const rows = req.series
+    ? [['What', 'Reply'], ['Season', 'season 2'], ...(req.quality ? [] : [['Quality', '720p / 1080p / hodata / low']])]
+    : [['What', 'Reply'], ['Quality', '720p / 1080p / hodata / low']];
+  const askBody = (req.series ? 'TV series' : 'Movie') + ' — from ' + (req.dubbed ? (req.cartoon ? 'Sinhala Cartoons' : 'PupilVideo') : 'CineSubz')
+    + '\n\n' + (req.series ? 'Which season' + (req.quality ? '' : ' and which quality') + '?' : 'Which quality?')
+    + '\n\n' + (req.series
+      ? 'Reply with the season — e.g. season 2' + (req.quality ? '' : ' — and a quality, e.g. 720p or hodata')
+      : 'Reply with a quality — e.g. 720p, 1080p, hodata (best) or low');
+  try {
+    const res = await sendAiRich(c.sock, c.jid, (b) => b
+      .setTitle('🎬 ' + req.title)
+      .addText(askBody)
+      .addTable(rows)
+      .addSuggest(pills)
+      .setFooter(FOOTER), { quoted: c.m });
+    if (res?.delivered) return;
+  } catch (e) {
+    console.log('[ELI MOVIE ASK] aiRich failed, falling back to html-rich:', e?.message || e);
+  }
   if (typeof c.sock?.relayMessage === 'function') {
     try {
       await sendHtmlRich(c.sock, c.jid, c.m, buildMovieAskHtml(req), '🎬 Zero AI');
@@ -554,6 +728,19 @@ const INTENT_DENY = new Set([
 ]);
 const INTENT_FILLER = /\b(eka|ekak|eke|karanna|denna|den+n+ako|hadanna|danna|podda(k)?|mata|mage|aram|tika|please|pls|onna|meka|oya|oyata|ehema|monawada)\b/gi;
 const INTENT_STOPWORDS = new Set('a an the and or to of for in on with by from your you it is as at up do does did what how can i me my this that'.split(' '));
+// Batch 53 (addition 3): adult plugins are NEVER the answer to a
+// movie-like request. The scorer used to hand "cinesubz search karala
+// ..." to xnxx — reproduced Dec 26: cinesubz/cinesubz2/pupil/
+// sinhalacartoons are in INTENT_DENY (their entry point is the movie
+// branch), and every adult plugin's aliases are `*search` words, so
+// the word "search" scored them +2 per alias (+1 desc) — the highest
+// remaining score. A request with movie words or a named movie source
+// excludes the adult plugins entirely; a movie request that misses
+// every branch falls through to chat, never to an adult plugin.
+// (An explicit adult request — one that NAMES xnxx/xvideos/pornhub/
+// jilhub — still matches its plugin; the guard is one-directional.)
+const ADULT_PLUGINS = new Set(['xnxx', 'xv', 'ph', 'jilhub']);
+const MOVIE_LIKE_RE = /\b(movie|film|series|season|episode|teledrama|cartoon|animation)\b|cinesubz|cine\s*subz|cz2?|pupil|baiscopes|sinhala\s*cartoons?|sinhala\s*sub|cinemx|tamil/i;
 function pluginTokens(p) {
   const name = String(p.name || '').toLowerCase();
   const aliases = (p.aliases || []).map(a => String(a).toLowerCase());
@@ -567,9 +754,11 @@ export function matchPluginIntent(text, plugins) {
   const words = tokenize(text);
   if (!words.length) return null;
   const wordSet = new Set(words);
+  const movieLike = MOVIE_LIKE_RE.test(text);
   let best = null, second = 0;
   for (const p of (plugins || [])) {
     if (!p?.name || typeof p.run !== 'function' || INTENT_DENY.has(p.name)) continue;
+    if (movieLike && ADULT_PLUGINS.has(p.name)) continue;
     const t = pluginTokens(p);
     let score = 0;
     const matched = new Set();
@@ -577,7 +766,22 @@ export function matchPluginIntent(text, plugins) {
     for (const part of [...nameParts, ...t.aliases]) {
       if (wordSet.has(part)) { score += 3; matched.add(part); }
       else if (part.length >= 4) {
-        const w = words.find(w => w.length >= 4 && (w.includes(part) || part.includes(w)));
+        // Batch 53: only a request word STARTING WITH the plugin token
+        // scores (the user typed a longer form of the plugin name,
+        // e.g. 'cinesubz2' starts with 'cinesubz', 'xvideos' starts
+        // with 'xvid'). One request word scores at most once per plugin.
+        const w = words.find(w => w.length >= 4 && w.startsWith(part) && !matched.has(w));
+        if (w) { score += 2; matched.add(w); }
+      }
+    }
+    // Batch 53: a request word inside the plugin NAME also scores
+    // ('status' inside 'upstatus') — the name is the plugin's own
+    // identity, so a substring of it is a strong signal. Aliases do
+    // NOT get this direction: a `*search` alias containing the generic
+    // word 'search' is what routed Cinesubz asks to XNXX.
+    for (const part of nameParts) {
+      if (part.length >= 4 && !wordSet.has(part)) {
+        const w = words.find(w => w.length >= 4 && part.includes(w) && !matched.has(w));
         if (w) { score += 2; matched.add(w); }
       }
     }
@@ -646,23 +850,48 @@ async function route(c, rawText) {
   // order let a bare "dennnako" hijack non-song requests into `.song`.
   const intent = parseIntent(text);
   const thought = thinkRequest(text);
+  const isQuestion = QUESTION_RE.test(text);
+  // Reply-to-a-link (batch 53, addition 4): the URL in the QUOTED
+  // message. "meka" (this) in the reply refers to that link. A
+  // question ignores the quoted link (it goes to chat); a download
+  // request with no link anywhere gets an honest clarification
+  // instead of a guess.
+  const quoted = getQuotedMessage(c.m);
+  const quotedUrl = quoted ? extractQuotedUrl(c.m) : null;
   const url = extractUrl(text);
-  if (url) {
-    const platform = platformOf(url);
+  const isDownloadRequest = !isQuestion && (REQUEST_VERB_RE.test(text)
+    || (quotedUrl && THIS_RE.test(text))
+    || thought.object === 'song' || thought.object === 'video' || thought.object === 'movie');
+  const effectiveUrl = url || (isDownloadRequest ? quotedUrl : null);
+  if (!effectiveUrl && quoted && isDownloadRequest && THIS_RE.test(text)) {
+    return c.reply('🔗 *Which link?*\n\nThere is no link in the message you replied to — send the link, or reply to the message that has it, and I will download it.');
+  }
+  // Gemini thinking (batch 53, addition 3): only when the keyword
+  // parse is low-confidence, the text looks like a request, it is
+  // not a question, AND there is no URL to download (a link in the
+  // text or the quoted message already says what "this" is — no
+  // thinking call is spent on it). A high-confidence keyword parse
+  // never pays for the call — the fast path stays fast.
+  let gemini = null;
+  if (!effectiveUrl && thought.confidence === 'low' && !isQuestion && REQUEST_VERB_RE.test(text) && hasThinkTarget(text)) {
+    gemini = await thinkWithGemini(text).catch(() => null);
+  }
+  if (effectiveUrl && !isQuestion) {
+    const platform = platformOf(effectiveUrl);
     if (platform === 'tiktok') {
       const tiktok = findPlugin(c, 'tiktok');
       if (!tiktok) return c.reply('❌ *TikTok downloader is not available right now.*');
-      return tiktok.run({ ...c, text: url, args: [url], command: 'tiktok', direct: true, eliIntent: intent });
+      return tiktok.run({ ...c, text: effectiveUrl, args: [effectiveUrl], command: 'tiktok', direct: true, eliIntent: intent });
     }
     if (platform === 'youtube') {
       const name = intent.media === 'audio' ? 'song' : 'video';
       const plugin = findPlugin(c, name);
       if (!plugin) return c.reply('❌ *Video downloader is not available right now.*');
-      return plugin.run({ ...c, text: url, args: [url], command: name, direct: true, eliIntent: intent });
+      return plugin.run({ ...c, text: effectiveUrl, args: [effectiveUrl], command: name, direct: true, eliIntent: intent });
     }
     const aiodl = findPlugin(c, 'aiodl');
     if (!aiodl) return c.reply('❌ *Downloader is not available right now.*');
-    return aiodl.run({ ...c, text: url, args: [url], command: 'aiodl', direct: true, eliIntent: intent });
+    return aiodl.run({ ...c, text: effectiveUrl, args: [effectiveUrl], command: 'aiodl', direct: true, eliIntent: intent });
   }
   // Profile picture (batch 51, addition 1): the object is clear and
   // a phone number is present — go straight to `.getpp`, which fetches
@@ -677,12 +906,27 @@ async function route(c, rawText) {
     if (!getpp) return c.reply('❌ *Profile picture fetcher is not available right now.*');
     return getpp.run({ ...c, text: thought.phone, args: [thought.phone], command: 'getpp' });
   }
-  // Movies (addition 3): dubbed -> Sinhala Cartoons / Pupil, normal ->
-  // CineSubz definitely. A series with no season, or a movie with no
-  // quality, gets the season/quality ask first. The movie branch runs
-  // BEFORE the song branch now (batch 51): "cinesubz eken fantastic 4
-  // aran dennnako" is a movie, and the song branch used to eat it.
-  const movieReq = parseMovieRequest(text);
+  // Movies (addition 3): the branch is gated on the PARSED object,
+  // not on a request word — "breaking bad ... ewanna" has the object
+  // but no listed request word, and the old gate sent it to chat
+  // where Gemini refused it on copyright. A question never enters
+  // this branch. Gemini's parse fills the same shape when the
+  // keywords found no object at all (a bare title).
+  let movieReq = null;
+  if (!isQuestion) {
+    if (thought.object === 'movie') movieReq = parseMovieRequest(text);
+    if (!movieReq && gemini?.action === 'download' && gemini.object === 'movie') {
+      movieReq = {
+        title: gemini.target || '',
+        dubbed: DUBBED_WORDS.test(text),
+        cartoon: CARTOON_WORDS.test(text),
+        series: SERIES_WORDS.test(text) || gemini.season != null,
+        season: gemini.season,
+        quality: gemini.quality || intent.quality,
+        source: ['cinesubz', 'pupil', 'baiscopes', 'sinhalacartoons', 'sinhalasub', 'cinemx', 'tamil'].includes(gemini.source) ? gemini.source : null,
+      };
+    }
+  }
   if (movieReq) {
     if (!movieReq.title) {
       return c.reply('🎬 *Which movie?*\n\nTell me the movie name — e.g. `eli Avatar movie eka` or `eli Money Heist series eka`.');
@@ -697,7 +941,7 @@ async function route(c, rawText) {
     }
     return routeMovie(c, movieReq);
   }
-  if (thought.object === 'song' && isSongRequest(text)) {
+  if (thought.object === 'song' && isSongRequest(text) && !isQuestion) {
     const title = extractSongTitle(text);
     if (!title) {
       return c.reply('🎵 *Which song?*\n\nTell me the song name — e.g. `eli Shape of You sinduwa`.');
@@ -706,7 +950,7 @@ async function route(c, rawText) {
     if (!song) return c.reply('❌ *Song downloader is not available right now.*');
     return song.run({ ...c, text: title, args: [title], command: 'song', direct: true, eliIntent: intent });
   }
-  if (thought.object === 'video' && intent.media === 'video' && VIDEO_REQUEST_RE.test(text)) {
+  if (thought.object === 'video' && intent.media === 'video' && VIDEO_REQUEST_RE.test(text) && !isQuestion) {
     const title = extractSongTitle(text);
     if (!title) {
       return c.reply('🎬 *Which video?*\n\nTell me the video name — e.g. `eli Shape of You video eka`.');
@@ -715,11 +959,26 @@ async function route(c, rawText) {
     if (!video) return c.reply('❌ *Video downloader is not available right now.*');
     return video.run({ ...c, text: title, args: [title], command: 'video', direct: true, eliIntent: intent });
   }
+  // Gemini long tail (addition 3): a bare title with no category word
+  // ("kusum asana eka ewanna") — the keywords found no object, Gemini
+  // named it. Song first, then video; a download parse only, never a
+  // chat answer.
+  if (!isQuestion && gemini?.action === 'download' && gemini.object === 'song' && gemini.target) {
+    const song = findPlugin(c, 'song');
+    if (!song) return c.reply('❌ *Song downloader is not available right now.*');
+    return song.run({ ...c, text: gemini.target, args: [gemini.target], command: 'song', direct: true, eliIntent: intent });
+  }
+  if (!isQuestion && gemini?.action === 'download' && gemini.object === 'video' && gemini.target) {
+    const video = findPlugin(c, 'video');
+    if (!video) return c.reply('❌ *Video downloader is not available right now.*');
+    return video.run({ ...c, text: gemini.target, args: [gemini.target], command: 'video', direct: true, eliIntent: intent });
+  }
   // Built-in .mode (not a plugin): answer with the exact command.
   const modeAnswer = modeBuiltinReply(text);
   if (modeAnswer) return c.reply(modeAnswer);
   // Whole-bot intent router: natural language -> the matching plugin.
-  const hit = matchPluginIntent(text, c.state?.plugins);
+  // A question never reaches it — "what is X?" is chat, not a plugin.
+  const hit = !isQuestion ? matchPluginIntent(text, c.state?.plugins) : null;
   if (hit) {
     try {
       return hit.plugin.run({ ...c, text: hit.arg, args: hit.arg ? hit.arg.split(/\s+/) : [], command: hit.plugin.name });

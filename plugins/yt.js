@@ -253,8 +253,57 @@ async function toMp3(buffer) {
   } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
 
+// --- ytdl-lite (batch 53: NEW PRIMARY download source) ------------------
+// ytdl-lite 1.0.2 — thin client over ytdl-neww.vercel.app/api/v2 (a
+// third-party Vercel API, same trust class as Supun/DKX: it returns
+// tokenized links that expire, so they are fetched immediately, never
+// cached). Live-probed Dec 26 from this VM: ytmp3(url,'128') -> real
+// MP3_128 in 19.3s, ytmp4(url,'720') -> real 720p MP4 in 11.2s. It is
+// SLOWER than Supun (~3.6s) but needs NO key, so it is the new first
+// try: ytdl-lite -> Supun -> ShaggyTech. Search stays Supun-first.
+let ytdlLiteImpl = null;
+export function __setYtdlLite(mock) { ytdlLiteImpl = mock; }
+async function fetchYtdlMedia(url, kind) {
+  const response = await fetch(url, {
+    headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*', 'user-agent': 'Zero-MD/1.0' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(180000),
+  });
+  if (!response.ok) throw new Error('ytdl-lite media host HTTP ' + response.status);
+  if (new URL(response.url || url).protocol !== 'https:') throw new Error('Unsafe media redirect blocked.');
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!buffer.length || buffer.length > MAX_BYTES) throw new Error('ytdl-lite media is empty or exceeds the size limit.');
+  if (kind === 'audio' && !isMp3Buffer(buffer)) return toMp3(buffer);
+  return buffer;
+}
+async function ytdlLiteDownload(source, kind, quality) {
+  const lib = ytdlLiteImpl || await import('ytdl-lite');
+  if (kind === 'audio') {
+    const out = await lib.ytmp3(source, '128');
+    if (!out?.downloadUrl) throw new Error('ytdl-lite returned no download link.');
+    return { buffer: await fetchYtdlMedia(out.downloadUrl, 'audio'), type: 'audio/mpeg' };
+  }
+  const q = String(quality || '720p').toLowerCase();
+  const qArg = q === 'best' ? 'best' : (q.replace(/[^0-9]/g, '') || '720');
+  const out = await lib.ytmp4(source, qArg);
+  if (!out?.downloadUrl) throw new Error('ytdl-lite returned no download link.');
+  return { buffer: await fetchYtdlMedia(out.downloadUrl, 'video'), type: 'video/mp4' };
+}
+
 async function downloadMedia(source, kind, quality) {
-  // Batch 51: Supun FIRST, ShaggyTech last-resort. A 502/504 from one
+  // Batch 53: ytdl-lite FIRST, Supun second, ShaggyTech last-resort. A
+  // failure from one source tries the next — it never ends the request
+  // on the first failure. When every configured source fails, the last
+  // error is the honest result.
+  try {
+    const lite = await ytdlLiteDownload(source, kind, quality);
+    if (isImageBuffer(lite.buffer) || !isMediaBuffer(lite.buffer, kind)) throw new Error('ytdl-lite returned a file that is not a valid ' + kind + ' file.');
+    return lite;
+  } catch (e) {
+    console.log('[YT YTDL] download failed, trying Supun:', e?.message || e);
+    if (!SUPUN_KEY && !API_KEY) throw e;
+  }
+  // Batch 51: Supun second, ShaggyTech last-resort. A 502/504 from one
   // source tries the next — it never ends the request on the first
   // failure. When no Supun key is configured the ShaggyTech path is
   // the only one, and its error is the honest result.
@@ -658,7 +707,10 @@ async function directDownload(ctx, input, kind) {
       ? '🎵 *By name:* `' + ctx.prefix + 'song <song name>`\n🔗 *By URL:* `' + ctx.prefix + 'song https://youtu.be/VIDEO_ID`'
       : '🎬 *By name:* `' + ctx.prefix + 'video <video name>`\n🔗 *By URL:* `' + ctx.prefix + 'video https://youtu.be/VIDEO_ID`') +
     '\n\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ');
-  if (!API_KEY && !SUPUN_KEY) return ctx.reply('⚠️ Neither the SHAGGY_API_KEY nor the SUPUN_API_KEY GitHub Actions Secret is configured.');
+  // Batch 53: no key guard here — ytdl-lite needs no key, so a direct
+  // URL download works even with neither key configured; a name search
+  // still needs a key (search stays Supun-first) and fails honestly
+  // inside searchYouTube when none is set.
   try {
     // Direct mode (Eli-routed, batch 50): NO info card, NO search
     // carousel, NO quality menu — auto-pick and deliver the file.
@@ -851,6 +903,8 @@ const ytPlugin = {
     }
   }
 };
+
+export { downloadMedia };
 
 export default [
   ytPlugin,

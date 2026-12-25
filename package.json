@@ -25,7 +25,7 @@
         "node": "22.x"
     },
     "dependencies": {
-        "@dnuzi/baileys": "^0.2.3",
+        "@dnuzi/baileys": "0.2.4",
         "express": "^4.19.2",
         "ffmpeg-static": "^5.2.0",
         "ffprobe-static": "^3.1.0",
@@ -34,7 +34,8 @@
         "mongoose": "^8.0.0",
         "pino": "^9.6.0",
         "sharp": "^0.35.0",
-        "supun-ai": "https://codeload.github.com/itz-me-supunfernando/supun-ai/tar.gz/4b83e1131eb8da8ab8428cf278dcdf28686c0d3a"
+        "supun-ai": "https://codeload.github.com/itz-me-supunfernando/supun-ai/tar.gz/4b83e1131eb8da8ab8428cf278dcdf28686c0d3a",
+        "ytdl-lite": "1.0.2"
     },
     "devDependencies": {
         "eslint": "^9.0.0"
