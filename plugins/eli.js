@@ -12,16 +12,20 @@
 // user corrected it to `.aichat` at 16:18 — hence the alias).
 // Bare `.aichat` shows the current chat's state.
 //
-// Router (precedence: URL > profile-picture > movie > song >
-// video-search > plugin-intent > chat):
+// Router (precedence: pending movie answer > URL > profile-picture >
+// movie > song > video-search > plugin-intent > chat):
 //   - URL present -> the bot's own downloader, called DIRECTLY with a
 //     constructed context (never re-sent through the dispatcher as a
 //     bot message — that loops), with `direct: true` + the parsed
 //     intent, so NO quality menu ever appears in an Eli-routed
-//     download:
-//       TikTok URL   -> `.tiktok` (NOT .aiodl — user order Dec 25 ~17:28)
+//     download (link intelligence, lib/link-intel.js — batch 54):
 //       YouTube URL  -> `.song` when audio was asked, else `.video`
-//       FB / X / IG   -> `.aiodl`
+//       TikTok URL   -> `.tiktok` (NOT .aiodl — user order Dec 25 ~17:28)
+//       Instagram URL -> `.instagram` (NOT .aiodl — aiodl IG video is ❌)
+//       Threads URL  -> `.threads` (NOT .aiodl — aiodl has no Threads)
+//       FB / X URL   -> `.aiodl`
+//       unknown / story / profile / playlist -> an honest reply
+//         naming the platform and why, NOTHING downloaded
 //   - Song request (sinduwa / song / music / play — a song word is
 //     required; "dennnako" alone is NOT a song) -> the bot's own
 //     `.song` flow, called directly with the extracted title,
@@ -36,7 +40,7 @@
 //     plugin called DIRECTLY: Sinhala-dubbed cartoon -> `.sinhalacartoons`,
 //     Sinhala-dubbed movie -> `.pupil`, normal movie/series -> `.cinesubz`
 //     DEFINITELY. A series with no season, or a movie with no quality,
-//     gets an html-rich ask card first (the season/quality exception)
+//     gets a NATIVE BUTTON ask card first (the season/quality exception)
 //     and the request waits in lib/elimemory.js until the user answers.
 //   - Any other natural-language request -> the whole-bot INTENT
 //     ROUTER: the loaded plugin catalogue is matched by name/aliases/
@@ -46,6 +50,10 @@
 //     answers with the exact `.mode ...` command to type.
 //   - Anything else -> Zero AI chat (the bot's existing working AI
 //     path: the same WhiteShadow Gemini endpoint `.gemini` uses).
+//   - A downstream plugin THROW is caught by runDownstream and
+//     answered with one honest, API-neutral reply — a raw backend
+//     error (\"ShaggyTech API HTTP 502\") can never surface as
+//     \"Zero AI request failed: ...\" (the Dec 26 live failure).
 //
 // Chat backend — supun-ai is DEAD for this job (live probe Dec 25,
 // BATCHES.md row 50): Sinhala/Singlish asks fail with a backend 402
@@ -108,26 +116,38 @@
 //   - Chat answers get a RANDOM STICKER react (batch 33 mechanism,
 //     via a __setResponseSticker test seam). Emoji reacts stay removed.
 //   - Footer is now `> 🤖 ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ` (quote + bot emoji).
-// Batch 53 (Dec 26): baileys 0.2.4. Addition 2 — the season/quality
-// ask card is a real aiRich card first (table + suggest pills),
-// html-rich then text as fallbacks. Addition 3 — Eli understanding:
-// the movie branch is gated on the parsed object (not on a request
-// word — "ewanna" was missing and Breaking Bad fell to chat and got
-// a copyright refusal), a question is never a download, the intent
-// scorer can never hand a movie request to an adult plugin (the
-// `*search` alias-substring hole that sent Cinesubz asks to XNXX),
-// and a Gemini thinking step parses low-confidence requests into
-// structured intent (keyword parse stays first — Gemini only runs
-// when the keywords are unsure, so the fast path stays fast).
+// Batch 54 (user orders Dec 26 ~01:56, ~02:06, ~02:11 — ONE batch):
+//   - SONG 502 (Dec 26 01:59 live: `Eli mata kusum asana sinduwa aran
+//     dennnako` -> `Zero AI request failed: ShaggyTech API HTTP 502`):
+//     the NAME-SEARCH had no keyless source (Supun -> ShaggyTech
+//     only — see plugins/yt.js, now Supun -> ytdl-lite -> ShaggyTech),
+//     and a downstream throw escaped route() verbatim. Fixed here by
+//     runDownstream (below) + the yt.js search chain + an API-neutral
+//     direct-mode error in yt.js.
+//   - NO Rich AI in Eli any more (user order): the batch-53 aiRich
+//     ask card and the batch-50 html-rich card are BOTH gone — the
+//     season/quality ask is a native Dnuz Button select list
+//     (changemode pattern), which works on iOS / Android / Web under
+//     baileys 0.2.4. lib/ai-rich.js itself is NOT deleted: after
+//     batch 54 it has no production callers left, but
+//     v1-baileys-024-test §5 tests it and plugins/richtest.js uses
+//     the raw AIRichBuilder for diagnostics.
+//   - LINK INTELLIGENCE (addition, Dec 26 ~02:06): lib/link-intel.js
+//     detects platform + kind from the URL pattern; routeLink()
+//     below hands each link to its right backend, direct.
+//   - The pending movie answer bypasses the .aichat gate: answering
+//     Eli's own season/quality question is a continuation, not a new
+//     bare trigger — a `.eli` ask in an aichat-OFF chat can now be
+//     completed by tap/reply (before, the gate dropped it silently).
 // Addition 4 — reply-to-a-link: replying to a message that holds a
 // link with an Eli download request downloads THAT link (the URL is
 // read from the quoted message, never guessed).
+import { Button } from '@dnuzi/baileys';
 import { getAiChatOn, saveAiChatOn } from '../lib/aichat.js';
 import { getChatMemory, recordChatTurn, getRecentAsks, recordAsk, isEliSentId, getPendingMovie, setPendingMovie, clearPendingMovie } from '../lib/elimemory.js';
 import { getChatMode, MODE_PERSONAS } from '../lib/chatmode.js';
-import { sendHtmlRich } from '../lib/html-rich.js';
-import { sendAiRich } from '../lib/ai-rich.js';
 import { extractPhoneNumber } from '../lib/phone-number.js';
+import { detectLink, extractUrls, parseLinkMedia, unsupportedReason, SUPPORTED_PLATFORMS } from '../lib/link-intel.js';
 import { sendResponseSticker } from '../lib/reaction-stickers.js';
 
 const FOOTER = '> 🤖 ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
@@ -227,13 +247,6 @@ export function extractUrl(text) {
   return null;
 }
 
-function platformOf(url) {
-  const u = String(url || '').toLowerCase();
-  if (u.includes('youtu.be') || u.includes('youtube.com')) return 'youtube';
-  if (u.includes('tiktok.com')) return 'tiktok';
-  return 'aiodl';
-}
-
 // --- reply-to-a-link (batch 53, addition 4) --------------------------------
 // When the user REPLIES to a message that contains a link and types an
 // Eli download request ("Eli meka aram dennnako"), the word "meka"
@@ -243,14 +256,41 @@ function platformOf(url) {
 // sourceUrl, then any URL anywhere in the quoted JSON. The quoted
 // message may be from ANYONE — the sender does not matter, the link
 // does. Returns the quoted message object (unwrapped) or null.
+// Batch 54: extractQuotedUrls returns EVERY link in the quoted
+// message (the multi-link rule needs the second one too);
+// extractQuotedUrl is the first of those, kept for callers that
+// only need one.
 export function getQuotedMessage(m) {
   const quoted = unwrapMessage(m?.message)?.extendedTextMessage?.contextInfo?.quotedMessage;
   return quoted ? unwrapMessage(quoted) : null;
 }
-export function extractQuotedUrl(m) {
+export function extractQuotedUrls(m) {
   const q = getQuotedMessage(m);
-  if (!q) return null;
-  const candidates = [
+  if (!q) return [];
+  const out = [];
+  const pushAll = (c) => {
+    for (const u of extractUrls(c)) if (!out.includes(u)) out.push(u);
+  };
+  for (const c of candidatesOf(q)) pushAll(c);
+  // Last resort: any URL-shaped string anywhere in the quoted JSON (a
+  // link-preview card, a forwarded caption, an odd client shape) —
+  // EXCLUDING WhatsApp's own media hosts (mmg.whatsapp.net / fbcdn):
+  // those are attachments, not links the user sent.
+  try {
+    const all = String(JSON.stringify(q)).match(/https?:\/\/[^\s"'\\]+/gi) || [];
+    for (const u of all) {
+      const clean = u.replace(TRAILING_PUNCT, '');
+      if (/whatsapp\.net|fbcdn\.net/i.test(clean)) continue;
+      if (!out.includes(clean)) out.push(clean);
+    }
+  } catch {}
+  return out;
+}
+export function extractQuotedUrl(m) {
+  return extractQuotedUrls(m)[0] || null;
+}
+function candidatesOf(q) {
+  return [
     q?.conversation,
     q?.extendedTextMessage?.text,
     q?.extendedTextMessage?.matchedText,
@@ -264,23 +304,6 @@ export function extractQuotedUrl(m) {
     q?.documentMessage?.contextInfo?.externalAdReply?.sourceUrl,
     q?.contextInfo?.externalAdReply?.sourceUrl,
   ];
-  for (const c of candidates) {
-    const url = extractUrl(c);
-    if (url) return url;
-  }
-  // Last resort: any URL-shaped string anywhere in the quoted JSON (a
-  // link-preview card, a forwarded caption, an odd client shape) —
-  // EXCLUDING WhatsApp's own media hosts (mmg.whatsapp.net / fbcdn):
-  // those are attachments, not links the user sent.
-  try {
-    const all = String(JSON.stringify(q)).match(/https?:\/\/[^\s"'\\]+/gi) || [];
-    for (const u of all) {
-      const clean = u.replace(TRAILING_PUNCT, '');
-      if (/whatsapp\.net|fbcdn\.net/i.test(clean)) continue;
-      return clean;
-    }
-  } catch {}
-  return null;
 }
 
 // --- intent parsing (addition 2: smart therum ganima) ----------------------
@@ -538,7 +561,7 @@ async function askChat(c, text) {
 // 'movie <title>' for movies) — that seam is used here.
 // Season/quality: the DELIBERATE exception to the direct-delivery
 // rule. A series with no season stated, or a movie with no quality
-// stated, gets an html-rich ask card first (the choice is genuine —
+// stated, gets a native Button ask card first (the choice is genuine —
 // a season cannot be auto-picked) and the request waits in memory
 // until the user answers. A stated season/quality routes at once.
 // The source plugin's own picker then does the final tap on the same
@@ -636,56 +659,55 @@ function movieAskText(req) {
   }
   return `🎬 *${req.title}*\n\n_Which quality do you want?_\n\nReply with a quality — e.g. \`720p\`, \`1080p\`, \`hodata\` (best) or \`low\`.\n\n${FOOTER}`;
 }
-function buildMovieAskHtml(req) {
-  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const what = req.series
-    ? 'Which season' + (req.quality ? '' : ' and which quality') + '?'
-    : 'Which quality?';
-  const hint = req.series
-    ? 'Reply with the season — e.g. season 2' + (req.quality ? '' : ' — and a quality, e.g. 720p or hodata')
-    : 'Reply with a quality — e.g. 720p, 1080p, hodata (best) or low';
-  return `<style>*{box-sizing:border-box;margin:0;padding:0}body{margin:0;background:transparent;font-family:-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff}.wrap{width:100%;max-width:480px;margin:auto;padding:10px}.card{background:linear-gradient(180deg,#1a1033,#0d0a1a);border:1px solid #7c3aed;border-radius:18px;overflow:hidden;padding:12px}.title{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:900;margin:4px 2px 2px}.dot{width:8px;height:8px;border-radius:50%;background:#f59e0b;box-shadow:0 0 8px #f59e0b}.sub{font-size:13px;color:#e9d5ff;margin:2px 2px 4px}.q{font-size:15px;font-weight:800;color:#fff;margin:8px 2px 2px}.hint{font-size:11px;color:#a78bfa;margin:2px 2px 10px}.foot{text-align:center;font-size:10px;letter-spacing:1px;color:#94a3b8;margin-top:8px}</style><body><div class="wrap"><div class="card"><div class="title"><span class="dot"></span>🎬 ${esc(req.title)}</div><div class="sub">${req.series ? 'TV series' : 'Movie'} — from ${req.dubbed ? (req.cartoon ? 'Sinhala Cartoons' : 'PupilVideo') : 'CineSubz'}</div><div class="q">${what}</div><div class="hint">${hint}</div><div class="foot">ᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ</div></div></div></body>`;
-}
 async function askMovieChoice(c, req) {
   // Store the pending request FIRST, so a fast reply still completes.
   await setPendingMovie(c.jid, {
     title: req.title, source: movieSource(req), kind: req.series ? 'series' : 'movie',
     season: req.season || null, quality: req.quality || null,
   }).catch(() => {});
-  // Batch 53 (addition 2): the ask card is a real aiRich card first —
-  // the choices as a table, the answers as suggest pills. Tapping a
-  // pill sends that text as the user's message, and the pending-answer
-  // path in onMessage completes the movie (a pill is just a fast way
-  // to type "season 2" / "720p"). Bypass Download is ON. Fallbacks:
-  // the batch-50 html-rich card, then plain text.
-  const pills = req.series
-    ? (req.quality ? ['season 1', 'season 2', 'season 3'] : ['season 1', 'season 2', 'season 3', '720p', '1080p'])
-    : ['720p', '1080p', 'hodata', 'low'];
-  const rows = req.series
-    ? [['What', 'Reply'], ['Season', 'season 2'], ...(req.quality ? [] : [['Quality', '720p / 1080p / hodata / low']])]
-    : [['What', 'Reply'], ['Quality', '720p / 1080p / hodata / low']];
-  const askBody = (req.series ? 'TV series' : 'Movie') + ' — from ' + (req.dubbed ? (req.cartoon ? 'Sinhala Cartoons' : 'PupilVideo') : 'CineSubz')
-    + '\n\n' + (req.series ? 'Which season' + (req.quality ? '' : ' and which quality') + '?' : 'Which quality?')
-    + '\n\n' + (req.series
-      ? 'Reply with the season — e.g. season 2' + (req.quality ? '' : ' — and a quality, e.g. 720p or hodata')
-      : 'Reply with a quality — e.g. 720p, 1080p, hodata (best) or low');
-  try {
-    const res = await sendAiRich(c.sock, c.jid, (b) => b
-      .setTitle('🎬 ' + req.title)
-      .addText(askBody)
-      .addTable(rows)
-      .addSuggest(pills)
-      .setFooter(FOOTER), { quoted: c.m });
-    if (res?.delivered) return;
-  } catch (e) {
-    console.log('[ELI MOVIE ASK] aiRich failed, falling back to html-rich:', e?.message || e);
+  // Batch 54 (user order Dec 26 ~01:56): NO Rich AI in Eli — the
+  // batch-53 aiRich card and the batch-50 html-rich card are both
+  // gone. The ask is a native Dnuz Button select list (changemode
+  // pattern: one section per choice, row id AND rowId = the answer
+  // text, so a tap arrives as that text and the pending-answer path
+  // in onMessage completes the movie). Works on iOS / Android / Web
+  // under baileys 0.2.4. Plain text if the Button send fails.
+  const sourceName = req.dubbed ? (req.cartoon ? 'Sinhala Cartoons' : 'PupilVideo') : 'CineSubz';
+  const question = req.series
+    ? 'Which season' + (req.quality ? '' : ' and which quality') + '?'
+    : 'Which quality?';
+  const body = `🎬 *${req.title}*\n\n_${req.series ? 'TV series' : 'Movie'} — from ${sourceName}_\n\n${question}\n\n_Tap an option below — or just reply with it._`;
+  const sections = [];
+  if (req.series) {
+    sections.push({
+      title: '🎬 SEASON',
+      rows: ['season 1', 'season 2', 'season 3'].map(s => ({
+        title: s.replace('season ', 'Season '), description: '',
+        id: s, rowId: s,
+      })),
+    });
+  }
+  if (!req.series || !req.quality) {
+    sections.push({
+      title: '✨ QUALITY',
+      rows: [
+        { answer: '720p', title: '720p', description: 'Good quality' },
+        { answer: '1080p', title: '1080p', description: 'Best quality' },
+        { answer: 'hodata', title: 'Hodata', description: 'Best available' },
+        { answer: 'low', title: 'Low', description: 'Small size, saves data' },
+      ].map(r => ({ title: r.title, description: r.description, id: r.answer, rowId: r.answer })),
+    });
   }
   if (typeof c.sock?.relayMessage === 'function') {
     try {
-      await sendHtmlRich(c.sock, c.jid, c.m, buildMovieAskHtml(req), '🎬 Zero AI');
+      const btn = new Button(c.sock)
+        .setBody(body)
+        .setFooter(FOOTER)
+        .select('🎬 SELECT', sections);
+      await btn.send(c.jid);
       return;
     } catch (e) {
-      console.log('[ELI MOVIE ASK] rich failed, falling back to text:', e?.message || e);
+      console.log('[ELI MOVIE ASK] button list failed, falling back to text:', e?.message || e);
     }
   }
   await c.reply(movieAskText(req));
@@ -697,7 +719,7 @@ async function routeMovie(c, req) {
   const plugin = findPlugin(c, source);
   if (!plugin) return c.reply('❌ *Movie downloader is not available right now.*');
   const text = source === 'cinesubz' ? (req.series ? 'tv ' + req.title : 'movie ' + req.title) : req.title;
-  return plugin.run({ ...c, text, args: [text], command: source });
+  return runDownstream(c, plugin, { ...c, text, args: [text], command: source }, 'download that movie');
 }
 
 // --- whole-bot intent router (addition 3) ----------------------------------
@@ -817,6 +839,90 @@ export function modeBuiltinReply(text) {
   return 'Mode is a built-in command — type `.mode self` (Private), `.mode both` (Public), `.mode group` (Groups Only) or `.mode inbox` (Inbox Only).\n\n' + FOOTER;
 }
 
+// --- downstream wrapper (batch 54) ----------------------------------------
+// A downstream plugin throw must NEVER surface as
+// `Zero AI request failed: <API> HTTP <n>` — that was the exact Dec 26
+// live text (`Zero AI request failed: ShaggyTech API HTTP 502`), from
+// onMessage's catch printing a ShaggyTech throw verbatim. Downstream
+// plugins reply internally and RETURN on error, so a throw means no
+// reply was sent (or the send itself failed) — one honest, API-neutral
+// reply here is the only reply the user gets. The raw error goes to
+// the console log for diagnosis. `what` is the plain-language action
+// ("download that song") so the reply always reads naturally.
+async function runDownstream(c, plugin, ctx, what) {
+  try {
+    return await plugin.run(ctx);
+  } catch (e) {
+    console.error('[ELI DOWNSTREAM]', what, e?.stack || e);
+    return c.reply('❌ *Could not ' + what + ' right now.*\n_Please try again in a bit._');
+  }
+}
+
+// --- universal smart link understanding (batch 54, addition) -------------
+// When someone gives Eli a link, lib/link-intel.js says WHAT it is
+// (platform + kind, from the URL pattern — no redirects followed),
+// and this hands it to the RIGHT backend, direct, no menu:
+//   YouTube   -> .song (audio asked) / .video (ytdl-lite -> Supun ->
+//                ShaggyTech, plain-word quality)
+//   TikTok    -> .tiktok (NOT .aiodl; photo post -> audio + note)
+//   Instagram -> .instagram (NOT .aiodl — aiodl IG video is ❌)
+//   Threads   -> .threads (NOT .aiodl — aiodl has no Threads variant)
+//   Facebook / X -> .aiodl direct
+//   unknown / story / profile / playlist -> an honest reply naming
+//     the platform and why, NOTHING downloaded, never a chat refusal,
+//     never a fake file. (A movie-page link is 'unknown' too: the
+//     bot's movie sources are search APIs, not pages — Eli asks for
+//     the movie NAME instead of routing it to a social downloader.)
+// Multiple links: the first downloadable one is downloaded and the
+// second is NAMED in a short reply BEFORE routing — never silently
+// skipped, never downloaded in the same turn.
+function platformLabel(p) {
+  return { youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram', facebook: 'Facebook', x: 'X', threads: 'Threads' }[p] || p;
+}
+async function routeLink(c, text, allLinks, intent) {
+  const first = detectLink(allLinks[0]);
+  if (!first) return askChat(c, text);
+  const reason = unsupportedReason(first);
+  if (reason) {
+    if (reason === 'unknown') {
+      return c.reply(`❌ *Can't download this link yet.*\n_I don't support links from that site yet._\n\n_I can download: ${SUPPORTED_PLATFORMS.join(', ')}._`);
+    }
+    return c.reply(`❌ *Can't download this link.*\n_${reason}_`);
+  }
+  if (allLinks.length > 1) {
+    const second = detectLink(allLinks[1]);
+    await c.reply(`📥 *Downloading the first link* (${platformLabel(first.platform)}) — the second link${second ? ` (${platformLabel(second.platform)})` : ''} is not downloaded yet; send it on its own if you want it too.`);
+  }
+  const linkMedia = parseLinkMedia(text);
+  const linkIntent = { ...intent, media: linkMedia || intent.media };
+  const dl = (plugin, ctx, what) => runDownstream(c, plugin, ctx, what);
+  if (first.platform === 'tiktok') {
+    const tiktok = findPlugin(c, 'tiktok');
+    if (!tiktok) return c.reply('❌ *TikTok downloader is not available right now.*');
+    return dl(tiktok, { ...c, text: first.url, args: [first.url], command: 'tiktok', direct: true, eliIntent: linkIntent }, 'download that TikTok');
+  }
+  if (first.platform === 'youtube') {
+    const name = linkIntent.media === 'audio' ? 'song' : 'video';
+    const plugin = findPlugin(c, name);
+    if (!plugin) return c.reply('❌ *Video downloader is not available right now.*');
+    return dl(plugin, { ...c, text: first.url, args: [first.url], command: name, direct: true, eliIntent: linkIntent }, name === 'song' ? 'download that song' : 'download that video');
+  }
+  if (first.platform === 'instagram') {
+    const ig = findPlugin(c, 'instagram');
+    if (!ig) return c.reply('❌ *Instagram downloader is not available right now.*');
+    return dl(ig, { ...c, text: first.url, args: [first.url], command: 'instagram', direct: true, eliIntent: linkIntent }, 'download that Instagram post');
+  }
+  if (first.platform === 'threads') {
+    const th = findPlugin(c, 'threads');
+    if (!th) return c.reply('❌ *Threads downloader is not available right now.*');
+    return dl(th, { ...c, text: first.url, args: [first.url], command: 'threads', direct: true, eliIntent: linkIntent }, 'download that Threads post');
+  }
+  // Facebook / X -> .aiodl direct (its only variants).
+  const aiodl = findPlugin(c, 'aiodl');
+  if (!aiodl) return c.reply('❌ *Downloader is not available right now.*');
+  return dl(aiodl, { ...c, text: first.url, args: [first.url], command: 'aiodl', direct: true, eliIntent: linkIntent }, 'download that link');
+}
+
 // --- router ----------------------------------------------------------------
 // Order (batch 51): pending movie answer > URL > profile-picture >
 // movie > song > video-search > plugin-intent > chat. The chat path is
@@ -857,12 +963,18 @@ async function route(c, rawText) {
   // request with no link anywhere gets an honest clarification
   // instead of a guess.
   const quoted = getQuotedMessage(c.m);
-  const quotedUrl = quoted ? extractQuotedUrl(c.m) : null;
-  const url = extractUrl(text);
+  const quotedUrls = quoted ? extractQuotedUrls(c.m) : [];
+  const quotedUrl = quotedUrls[0] || null;
   const isDownloadRequest = !isQuestion && (REQUEST_VERB_RE.test(text)
     || (quotedUrl && THIS_RE.test(text))
     || thought.object === 'song' || thought.object === 'video' || thought.object === 'movie');
-  const effectiveUrl = url || (isDownloadRequest ? quotedUrl : null);
+  // Link intelligence (batch 54): every link in the request text
+  // first, then the quoted message's links (only when this IS a
+  // download request — a bare link inside a question stays a
+  // question). The first link wins; routeLink() names a second link
+  // instead of downloading it.
+  const allLinks = [...extractUrls(text), ...(isDownloadRequest ? quotedUrls : [])];
+  const effectiveUrl = allLinks[0] || null;
   if (!effectiveUrl && quoted && isDownloadRequest && THIS_RE.test(text)) {
     return c.reply('🔗 *Which link?*\n\nThere is no link in the message you replied to — send the link, or reply to the message that has it, and I will download it.');
   }
@@ -877,21 +989,7 @@ async function route(c, rawText) {
     gemini = await thinkWithGemini(text).catch(() => null);
   }
   if (effectiveUrl && !isQuestion) {
-    const platform = platformOf(effectiveUrl);
-    if (platform === 'tiktok') {
-      const tiktok = findPlugin(c, 'tiktok');
-      if (!tiktok) return c.reply('❌ *TikTok downloader is not available right now.*');
-      return tiktok.run({ ...c, text: effectiveUrl, args: [effectiveUrl], command: 'tiktok', direct: true, eliIntent: intent });
-    }
-    if (platform === 'youtube') {
-      const name = intent.media === 'audio' ? 'song' : 'video';
-      const plugin = findPlugin(c, name);
-      if (!plugin) return c.reply('❌ *Video downloader is not available right now.*');
-      return plugin.run({ ...c, text: effectiveUrl, args: [effectiveUrl], command: name, direct: true, eliIntent: intent });
-    }
-    const aiodl = findPlugin(c, 'aiodl');
-    if (!aiodl) return c.reply('❌ *Downloader is not available right now.*');
-    return aiodl.run({ ...c, text: effectiveUrl, args: [effectiveUrl], command: 'aiodl', direct: true, eliIntent: intent });
+    return routeLink(c, text, allLinks, intent);
   }
   // Profile picture (batch 51, addition 1): the object is clear and
   // a phone number is present — go straight to `.getpp`, which fetches
@@ -904,7 +1002,7 @@ async function route(c, rawText) {
     }
     const getpp = findPlugin(c, 'getpp');
     if (!getpp) return c.reply('❌ *Profile picture fetcher is not available right now.*');
-    return getpp.run({ ...c, text: thought.phone, args: [thought.phone], command: 'getpp' });
+    return runDownstream(c, getpp, { ...c, text: thought.phone, args: [thought.phone], command: 'getpp' }, 'fetch that profile picture');
   }
   // Movies (addition 3): the branch is gated on the PARSED object,
   // not on a request word — "breaking bad ... ewanna" has the object
@@ -948,7 +1046,7 @@ async function route(c, rawText) {
     }
     const song = findPlugin(c, 'song');
     if (!song) return c.reply('❌ *Song downloader is not available right now.*');
-    return song.run({ ...c, text: title, args: [title], command: 'song', direct: true, eliIntent: intent });
+    return runDownstream(c, song, { ...c, text: title, args: [title], command: 'song', direct: true, eliIntent: intent }, 'download that song');
   }
   if (thought.object === 'video' && intent.media === 'video' && VIDEO_REQUEST_RE.test(text) && !isQuestion) {
     const title = extractSongTitle(text);
@@ -957,7 +1055,7 @@ async function route(c, rawText) {
     }
     const video = findPlugin(c, 'video');
     if (!video) return c.reply('❌ *Video downloader is not available right now.*');
-    return video.run({ ...c, text: title, args: [title], command: 'video', direct: true, eliIntent: intent });
+    return runDownstream(c, video, { ...c, text: title, args: [title], command: 'video', direct: true, eliIntent: intent }, 'download that video');
   }
   // Gemini long tail (addition 3): a bare title with no category word
   // ("kusum asana eka ewanna") — the keywords found no object, Gemini
@@ -966,12 +1064,12 @@ async function route(c, rawText) {
   if (!isQuestion && gemini?.action === 'download' && gemini.object === 'song' && gemini.target) {
     const song = findPlugin(c, 'song');
     if (!song) return c.reply('❌ *Song downloader is not available right now.*');
-    return song.run({ ...c, text: gemini.target, args: [gemini.target], command: 'song', direct: true, eliIntent: intent });
+    return runDownstream(c, song, { ...c, text: gemini.target, args: [gemini.target], command: 'song', direct: true, eliIntent: intent }, 'download that song');
   }
   if (!isQuestion && gemini?.action === 'download' && gemini.object === 'video' && gemini.target) {
     const video = findPlugin(c, 'video');
     if (!video) return c.reply('❌ *Video downloader is not available right now.*');
-    return video.run({ ...c, text: gemini.target, args: [gemini.target], command: 'video', direct: true, eliIntent: intent });
+    return runDownstream(c, video, { ...c, text: gemini.target, args: [gemini.target], command: 'video', direct: true, eliIntent: intent }, 'download that video');
   }
   // Built-in .mode (not a plugin): answer with the exact command.
   const modeAnswer = modeBuiltinReply(text);
@@ -980,11 +1078,7 @@ async function route(c, rawText) {
   // A question never reaches it — "what is X?" is chat, not a plugin.
   const hit = !isQuestion ? matchPluginIntent(text, c.state?.plugins) : null;
   if (hit) {
-    try {
-      return hit.plugin.run({ ...c, text: hit.arg, args: hit.arg ? hit.arg.split(/\s+/) : [], command: hit.plugin.name });
-    } catch (e) {
-      return c.reply('❌ Zero AI request failed: ' + String(e?.message || 'Unknown error').slice(0, 180));
-    }
+    return runDownstream(c, hit.plugin, { ...c, text: hit.arg, args: hit.arg ? hit.arg.split(/\s+/) : [], command: hit.plugin.name }, 'do that');
   }
   return askChat(c, text);
 }
@@ -1032,7 +1126,15 @@ const eliPlugin = {
     // here so the plugin is self-enforcing and directly testable —
     // a non-owner gets no response at all, never even a notice.
     if (!c.isOwner) return;
-    return route(c, c.text);
+    // Batch 54: route() itself catches downstream throws, but a
+    // throw from anywhere else in the router must still never reject
+    // run() or surface a raw backend error.
+    try {
+      return await route(c, c.text);
+    } catch (error) {
+      console.error('[ELI]', error?.stack || error);
+      try { await c.reply('❌ *Could not do that right now.*\n_Please try again in a bit._'); } catch {}
+    }
   },
 
   // Bare trigger (no dot): `eli ...` — same router, but ONLY in chats
@@ -1041,7 +1143,9 @@ const eliPlugin = {
   // Plus the reply trigger: replying to an Eli message (no `eli`
   // needed) routes the reply text the same way, same ON-chat gate.
   // Plus the pending movie answer: a reply to Eli's season/quality
-  // ask card (no `eli`, no quote needed) completes the movie.
+  // ask card (no `eli`, no quote needed) completes the movie — and
+  // bypasses the ON-chat gate (batch 54), since it answers Eli's
+  // own question rather than starting a new bare trigger.
   // A downstream throw can never become silence: route() is wrapped
   // so a failure gets an honest error reply instead.
   async onMessage(c) {
@@ -1051,6 +1155,7 @@ const eliPlugin = {
     if (!text) return false;
     const bare = text.match(/^eli\s+(.+)$/is);
     let body = bare ? bare[1].trim() : null;
+    let pendingAnswer = false;
     let on = null;
     const aiChatOn = async () => {
       if (on === null) {
@@ -1070,19 +1175,29 @@ const eliPlugin = {
     }
     if (!body) {
       // Answering Eli's season/quality ask (addition 3): the user
-      // replies to the rich ask card with the season or quality — no
-      // `eli`, no quote needed. The pending ask makes the next
-      // matching message an answer; route() completes the pending
-      // movie.
+      // replies to the native-button ask card with the season or
+      // quality — no `eli`, no quote needed. The pending ask makes
+      // the next matching message an answer; route() completes the
+      // pending movie. Batch 54: a pending answer BYPASSES the
+      // .aichat gate below — it is a continuation of Eli's own
+      // question, not a new bare trigger. Before this, a `.eli`
+      // movie ask in an aichat-OFF chat could never be completed:
+      // the tap/reply was dropped silently by the gate.
       const pending = await getPendingMovie(c.jid).catch(() => null);
-      if (pending && parseMovieAnswer(text)) body = text;
+      if (pending && parseMovieAnswer(text)) { body = text; pendingAnswer = true; }
     }
     if (!body) return false;
-    if (!(await aiChatOn())) return false;
+    if (!pendingAnswer && !(await aiChatOn())) return false;
     try {
       await route(c, body);
     } catch (error) {
-      await c.reply('Zero AI request failed: ' + String(error?.message || 'Unknown error').slice(0, 180));
+      // Batch 54: last resort — a raw backend error can never surface
+      // as "Zero AI request failed: <API> HTTP <n>" (the Dec 26 live
+      // text). Downstream throws are already caught inside route();
+      // this only fires if something else in the router throws, in
+      // which case no reply was sent yet.
+      console.error('[ELI]', error?.stack || error);
+      try { await c.reply('❌ *Could not do that right now.*\n_Please try again in a bit._'); } catch {}
     }
     return true;
   }

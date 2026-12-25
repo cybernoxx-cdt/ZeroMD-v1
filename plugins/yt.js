@@ -684,17 +684,38 @@ async function deliver(ctx, s, kind, format) {
   }
   await react(ctx, '✅');
 }
+// --- ytdl-lite search (batch 54: the keyless middle source) ----------------
+// ytdl-lite 1.0.2 exports `search(q, limit)` (live-probed Dec 26 from
+// this VM: 'kusum asana' -> the exact song, video XYjhP3Sya48, in
+// ~2.5s, no key). Its result shape parses through the same
+// parseResults() Supun's does. The title can carry mojibake from the
+// upstream (a display-only wart — the videoId/URL is what matters).
+async function ytdlLiteSearch(q) {
+  const lib = ytdlLiteImpl || await import('ytdl-lite');
+  const results = await lib.search(q, 5);
+  const parsed = parseResults(results);
+  if (!parsed.length) throw new Error('ytdl-lite search returned no results.');
+  return parsed;
+}
 async function searchYouTube(ctx, input) {
   await react(ctx, '🔎');
-  // Batch 51: Supun FIRST, ShaggyTech last-resort (same rule as
-  // downloadMedia — a 502/504 tries the next source).
+  // Batch 54: Supun FIRST (fast, ~2s), ytdl-lite second (keyless —
+  // the Dec 26 live 502 proved the old Supun -> ShaggyTech chain dies
+  // the moment Supun fails on the runner), ShaggyTech last-resort.
+  // A 502/504 from one source tries the next — it never ends the
+  // request on the first failure.
   if (SUPUN_KEY) {
     try {
       return await supunSearch(input);
     } catch (e) {
-      console.log('[YT SUPUN] search failed, trying ShaggyTech:', e?.message || e);
-      if (!API_KEY) throw e;
+      console.log('[YT SUPUN] search failed, trying ytdl-lite:', e?.message || e);
     }
+  }
+  try {
+    return await ytdlLiteSearch(input);
+  } catch (e) {
+    console.log('[YT YTDL] search failed, trying ShaggyTech:', e?.message || e);
+    if (!API_KEY) throw e;
   }
   const response = await api('search', { q: input });
   if (!response.data) throw new Error('Search API returned media instead of JSON.');
@@ -751,6 +772,16 @@ async function directDownload(ctx, input, kind) {
   } catch (e) {
     console.error('[YT DIRECT]', e?.stack || e);
     await react(ctx, '❌');
+    // Batch 54: Eli-routed (ctx.direct) failures are API-neutral — the
+    // user must never see a backend's name or HTTP code (`ShaggyTech
+    // API HTTP 502` was the Dec 26 live failure). The raw error stays
+    // in the console log above for diagnosis. Standalone .song/.video
+    // keep their existing error text.
+    if (ctx.direct) {
+      return ctx.reply(kind === 'audio'
+        ? '❌ *Could not download that song right now.*\n_Please try again in a bit._'
+        : '❌ *Could not download that video right now.*\n_Please try again in a bit._');
+    }
     return ctx.reply('❌ *Download failed*\n' + clean(e?.message || 'Unknown error', 220));
   }
 }

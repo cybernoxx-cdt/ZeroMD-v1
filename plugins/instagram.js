@@ -93,6 +93,9 @@ function recordPrompt(ctx, flow, sent) {
 }
 
 async function react(ctx, emoji) {
+  // Batch 54: Eli-routed direct delivery is silent — no 🔎/⏳/❌ emoji
+  // reacts (download silence); only the ✅ Complete sticker stays.
+  if (ctx.direct && emoji !== '✅') return;
   // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
   if (emoji === '✅') { await sendCompleteReaction(ctx.sock, ctx.jid, ctx.m.key); return; }
   try { await ctx.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.m.key } }); } catch {}
@@ -506,6 +509,19 @@ const instagramPlugin = {
       const data = await api('ig', { url: input });
       const item = parseResult(data);
       const flow = setSession(ctx, { stage: 'detail', item, sourceUrl: input });
+      if (ctx.direct) {
+        // Batch 54: Eli-routed direct delivery — no detail card, no
+        // format menu (aiodl cannot fetch IG video at all, so Eli
+        // routes IG here, never to .aiodl). Video item: audio asked ->
+        // audio, else video. Image item: the photo — an audio ask on
+        // a photo has no track to extract, so the photo goes with an
+        // honest note instead.
+        const wantAudio = ctx.eliIntent?.media === 'audio';
+        if (item.type === 'video') return deliver(ctx, flow, wantAudio ? 'audio' : 'video');
+        const out = await deliver(ctx, flow, 'photo');
+        if (wantAudio) await ctx.reply('🎵 _This post has no audio track — sending the photo instead._');
+        return out;
+      }
       return detailCard(ctx, flow);
     } catch (e) {
       console.error('[IG FETCH]', e?.stack || e);

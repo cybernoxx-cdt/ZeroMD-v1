@@ -95,6 +95,9 @@ function get(map, key) {
 const say = (c, text) => c.reply(text);
 
 async function react(c, emoji) {
+  // Batch 54: Eli-routed direct delivery is silent — no 🔎/⏳/❌ emoji
+  // reacts (download silence); only the ✅ Complete sticker stays.
+  if (c.direct && emoji !== '✅') return;
   // '✅' is replaced by the bundled "complete" sticker (reaction, not a message).
   if (emoji === '✅') { await sendCompleteReaction(c.sock, c.jid, c.m.key); return; }
   try { await c.sock.sendMessage(c.jid, { react: { text: emoji, key: c.m.key } }); } catch {}
@@ -504,6 +507,32 @@ async function deliverItem(c, session, index, format) {
   }
 }
 
+// Batch 54 — Eli-routed direct delivery (no format card, no menu):
+//   single item  -> deliver it (video as video, image as photo)
+//   all-images   -> the whole album as photos
+//   mixed multi  -> the first video if any, else the first item
+// Audio asked on a video item: Threads exposes no separate audio
+// track, so the video is sent with an honest note — never a fake
+// audio file, never a refusal.
+async function deliverDirect(c, session) {
+  const wantAudio = c.eliIntent?.media === 'audio';
+  if (session.mode === 'album') return deliverAlbum(c, session, 'photo');
+  if (session.mode === 'single') {
+    const out = await deliverItem(c, session, 0, session.items[0].type === 'video' ? 'video' : 'photo');
+    if (wantAudio && session.items[0].type === 'video') {
+      await say(c, '🎵 _Threads has no separate audio track for this post — sending the video instead._');
+    }
+    return out;
+  }
+  const firstVideo = session.items.findIndex(i => i.type === 'video');
+  const index = firstVideo >= 0 ? firstVideo : 0;
+  const out = await deliverItem(c, session, index, firstVideo >= 0 ? 'video' : 'photo');
+  if (wantAudio && firstVideo >= 0) {
+    await say(c, '🎵 _Threads has no separate audio track for this post — sending the video instead._');
+  }
+  return out;
+}
+
 // All-images album (2-10 photos): send them all, first one carrying
 // the detail card, the rest plain. format: 'photo' (images) or 'doc'
 // (every photo as a document). One failure does not stop the rest.
@@ -604,17 +633,23 @@ export default {
       const prev = get(sessions, keyOf(c));
       if (items.length === 1) {
         save(sessions, keyOf(c), { id: prev?.id, mode: 'single', items, post, postUrl });
-        await sendFormatCard(c, get(sessions, keyOf(c)), 0);
+        const session = get(sessions, keyOf(c));
+        if (c.direct) return deliverDirect(c, session);
+        await sendFormatCard(c, session, 0);
         return;
       }
       const allImages = items.every(i => i.type === 'image');
       if (allImages && items.length <= MAX_ALBUM) {
         save(sessions, keyOf(c), { id: prev?.id, mode: 'album', items, post, postUrl });
-        await sendFormatCard(c, get(sessions, keyOf(c)), 'album');
+        const session = get(sessions, keyOf(c));
+        if (c.direct) return deliverDirect(c, session);
+        await sendFormatCard(c, session, 'album');
         return;
       }
       save(sessions, keyOf(c), { id: prev?.id, mode: 'results', items, post, postUrl });
-      await sendMediaMenu(c, get(sessions, keyOf(c)), post);
+      const session = get(sessions, keyOf(c));
+      if (c.direct) return deliverDirect(c, session);
+      await sendMediaMenu(c, session, post);
     } catch (error) {
       console.error('[THREADS] Resolve:', error?.message || error);
       await say(c, '❌ *Threads Download Failed*\n' + clean(error?.message || 'Unknown error', 220));
