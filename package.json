@@ -33,7 +33,8 @@
         "megajs": "^1.3.0",
         "mongoose": "^8.0.0",
         "pino": "^9.6.0",
-        "sharp": "^0.35.0"
+        "sharp": "^0.35.0",
+        "supun-ai": "https://codeload.github.com/itz-me-supunfernando/supun-ai/tar.gz/4b83e1131eb8da8ab8428cf278dcdf28686c0d3a"
     },
     "devDependencies": {
         "eslint": "^9.0.0"
