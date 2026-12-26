@@ -231,6 +231,68 @@ function isMp3Buffer(buffer) {
   if (buffer.toString('ascii', 0, 3) === 'ID3') return true;
   return buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
 }
+
+// --- per-source trace (batch 55) ------------------------------------------
+// The Dec 26 11:59/12:01 live failure proved the old logs are not enough:
+// song AND video both died with the API-neutral "Could not download that
+// song/video right now" while every source works from this VM (Supun
+// search 200/2.4s + ytmp3 200/3.2s + googlevideo 206, ytdl-lite search
+// 1.4s + ytmp3 9.4s, all probed Dec 26). The next live failure must NAME
+// the failing source + step instead of hiding behind "try again in a
+// bit": every source attempt records { stage, source, ms, ok, status,
+// detail }, and directDownload logs ONE summary line on total failure.
+// The user-facing reply stays API-neutral; this log is console-only.
+function httpStatusOf(err) {
+  const m = String(err?.message || err || '').match(/HTTP (\d{3})/);
+  return m ? Number(m[1]) : null;
+}
+function newYtTrace(kind, input) {
+  return { kind, input: String(input || '').slice(0, 80), startedAt: Date.now(), attempts: [] };
+}
+function traceAttempt(trace, stage, source, startedAt, err) {
+  if (!trace) return;
+  trace.attempts.push({
+    stage, source, ms: Date.now() - startedAt, ok: !err,
+    status: err ? httpStatusOf(err) : 200,
+    detail: err ? String(err?.message || err).slice(0, 160) : 'ok',
+  });
+}
+function traceSummary(trace) {
+  if (!trace) return;
+  const parts = trace.attempts.map(a =>
+    `${a.stage}:${a.source}=${a.ok ? 'ok' : 'FAIL' + (a.status ? ' HTTP ' + a.status : '')}/${a.ms}ms${a.ok ? '' : ' ' + a.detail}`);
+  console.log(`[YT TRACE] ${trace.kind} "${trace.input}" FAILED (${Date.now() - trace.startedAt}ms): ${parts.join(' | ') || 'no source was tried'}`);
+}
+
+// Batch 55 — every ffmpeg spawn gets a kill timeout. The three converters
+// below used to await the child forever: a hung ffmpeg on the runner
+// stalls the request with NO reply at all (no error, no fallback, the
+// user just waits). A timeout rejects, so the chain falls through to the
+// next source (toMp3) or the original file (transcodeVideo).
+const FFMPEG_TIMEOUT_MS = 120000;
+export function spawnWithTimeout(cmd, args, label, timeoutMs = FFMPEG_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error(label + ' timed out after ' + Math.round(timeoutMs / 1000) + 's'));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    child.stderr.on('data', d => { err = (err + d.toString()).slice(-1500); });
+    child.once('error', e => { if (done) return; done = true; clearTimeout(timer); reject(e); });
+    child.once('close', code => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(label + ' failed: ' + clean(err, 220)));
+    });
+  });
+}
 async function toMp3(buffer) {
   const mod = await import('ffmpeg-static');
   const ffmpeg = mod.default || mod.path;
@@ -240,13 +302,7 @@ async function toMp3(buffer) {
   const output = path.join(dir, 'audio.mp3');
   try {
     await fs.writeFile(input, buffer);
-    await new Promise((resolve, reject) => {
-      const child = spawn(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn', '-c:a', 'libmp3lame', '-q:a', '4', output], { stdio: ['ignore', 'ignore', 'pipe'] });
-      let err = '';
-      child.stderr.on('data', d => { err = (err + d.toString()).slice(-1500); });
-      child.once('error', reject);
-      child.once('close', code => code === 0 ? resolve() : reject(new Error('MP3 conversion failed: ' + clean(err, 220))));
-    });
+    await spawnWithTimeout(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn', '-c:a', 'libmp3lame', '-q:a', '4', output], 'MP3 conversion');
     const out = await fs.readFile(output);
     if (!out.length || out.length > MAX_BYTES) throw new Error('Converted MP3 is empty or exceeds 120 MB.');
     return out;
@@ -279,27 +335,34 @@ async function fetchYtdlMedia(url, kind) {
 async function ytdlLiteDownload(source, kind, quality) {
   const lib = ytdlLiteImpl || await import('ytdl-lite');
   if (kind === 'audio') {
-    const out = await lib.ytmp3(source, '128');
+    // Batch 55: ytdl-lite's own default timeout is 30s and the Dec 26
+    // probe took 19.3s for ytmp3 — tight on a slow runner. Give the
+    // primary source 60s per attempt (the lib supports opts.timeout).
+    const out = await lib.ytmp3(source, '128', { timeout: 60000 });
     if (!out?.downloadUrl) throw new Error('ytdl-lite returned no download link.');
     return { buffer: await fetchYtdlMedia(out.downloadUrl, 'audio'), type: 'audio/mpeg' };
   }
   const q = String(quality || '720p').toLowerCase();
   const qArg = q === 'best' ? 'best' : (q.replace(/[^0-9]/g, '') || '720');
-  const out = await lib.ytmp4(source, qArg);
+  const out = await lib.ytmp4(source, qArg, { timeout: 60000 });
   if (!out?.downloadUrl) throw new Error('ytdl-lite returned no download link.');
   return { buffer: await fetchYtdlMedia(out.downloadUrl, 'video'), type: 'video/mp4' };
 }
 
-async function downloadMedia(source, kind, quality) {
+async function downloadMedia(source, kind, quality, trace) {
   // Batch 53: ytdl-lite FIRST, Supun second, ShaggyTech last-resort. A
   // failure from one source tries the next — it never ends the request
   // on the first failure. When every configured source fails, the last
   // error is the honest result.
+  const t = trace || newYtTrace(kind === 'audio' ? 'song' : 'video', source);
+  let startedAt = Date.now();
   try {
     const lite = await ytdlLiteDownload(source, kind, quality);
     if (isImageBuffer(lite.buffer) || !isMediaBuffer(lite.buffer, kind)) throw new Error('ytdl-lite returned a file that is not a valid ' + kind + ' file.');
+    traceAttempt(t, 'download', 'ytdl-lite', startedAt, null);
     return lite;
   } catch (e) {
+    traceAttempt(t, 'download', 'ytdl-lite', startedAt, e);
     console.log('[YT YTDL] download failed, trying Supun:', e?.message || e);
     if (!SUPUN_KEY && !API_KEY) throw e;
   }
@@ -308,53 +371,64 @@ async function downloadMedia(source, kind, quality) {
   // failure. When no Supun key is configured the ShaggyTech path is
   // the only one, and its error is the honest result.
   if (SUPUN_KEY) {
+    startedAt = Date.now();
     try {
       const sup = await supunDownload(source, kind, quality);
       if (isImageBuffer(sup.buffer) || !isMediaBuffer(sup.buffer, kind)) throw new Error('Supun returned a file that is not a valid ' + kind + ' file.');
+      traceAttempt(t, 'download', 'supun', startedAt, null);
       return sup;
     } catch (e) {
+      traceAttempt(t, 'download', 'supun', startedAt, e);
       console.log('[YT SUPUN] download failed, trying ShaggyTech:', e?.message || e);
       if (!API_KEY) throw e;
     }
   }
-  const result = await api(kind === 'audio' ? 'mp3' : 'mp4', { url: source });
-  if (result.buffer) {
-    // The API answered with raw media bytes: verify they are really media,
-    // not an image the endpoint returned by mistake.
-    if (isImageBuffer(result.buffer) || !isMediaBuffer(result.buffer, kind)) throw new Error('The API returned a file that is not a valid ' + kind + ' file.');
-    return result;
+  startedAt = Date.now();
+  try {
+    const result = await api(kind === 'audio' ? 'mp3' : 'mp4', { url: source });
+    if (result.buffer) {
+      // The API answered with raw media bytes: verify they are really media,
+      // not an image the endpoint returned by mistake.
+      if (isImageBuffer(result.buffer) || !isMediaBuffer(result.buffer, kind)) throw new Error('The API returned a file that is not a valid ' + kind + ' file.');
+      traceAttempt(t, 'download', 'shaggytech', startedAt, null);
+      return result;
+    }
+    const link = findMediaUrl(result.data, kind);
+    if (!link) throw new Error('No media download URL found in the API response.');
+    const response = await fetch(link, {
+      headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*',
+        'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(180000)
+    });
+    if (!response.ok) throw new Error('Media host HTTP ' + response.status);
+    if (new URL(response.url || link).protocol !== 'https:') throw new Error('Unsafe media redirect blocked.');
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (type.includes('text/html') || type.includes('json')) throw new Error('Media host returned a webpage instead of a media file.');
+    if (type.startsWith('image/')) throw new Error('Media host returned an image instead of a ' + kind + ' file.');
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
+    if (!response.body) throw new Error('Empty media response.');
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of response.body) {
+      const b = Buffer.from(chunk);
+      total += b.length;
+      if (total > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
+      chunks.push(b);
+    }
+    const buffer = Buffer.concat(chunks, total);
+    if (buffer.length < 128) throw new Error('Downloaded media file is invalid.');
+    // Never send a thumbnail as a "video": a JPEG fed to FFmpeg becomes a
+    // 1-frame 0.04s clip. Fail loudly instead.
+    if (isImageBuffer(buffer)) throw new Error('The download link returned an image instead of a ' + kind + ' file. Please try another quality.');
+    if (!isMediaBuffer(buffer, kind)) throw new Error('The downloaded file is not a valid ' + kind + ' file.');
+    traceAttempt(t, 'download', 'shaggytech', startedAt, null);
+    return { buffer, type };
+  } catch (e) {
+    traceAttempt(t, 'download', 'shaggytech', startedAt, e);
+    throw e;
   }
-  const link = findMediaUrl(result.data, kind);
-  if (!link) throw new Error('No media download URL found in the API response.');
-  const response = await fetch(link, {
-    headers: { accept: kind === 'audio' ? 'audio/*,application/octet-stream,*/*' : 'video/mp4,application/octet-stream,*/*',
-      'user-agent': 'Mozilla/5.0 ZeroMD/1.0' },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(180000)
-  });
-  if (!response.ok) throw new Error('Media host HTTP ' + response.status);
-  if (new URL(response.url || link).protocol !== 'https:') throw new Error('Unsafe media redirect blocked.');
-  const type = (response.headers.get('content-type') || '').toLowerCase();
-  if (type.includes('text/html') || type.includes('json')) throw new Error('Media host returned a webpage instead of a media file.');
-  if (type.startsWith('image/')) throw new Error('Media host returned an image instead of a ' + kind + ' file.');
-  const declared = Number(response.headers.get('content-length') || 0);
-  if (declared > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
-  if (!response.body) throw new Error('Empty media response.');
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of response.body) {
-    const b = Buffer.from(chunk);
-    total += b.length;
-    if (total > MAX_BYTES) throw new Error('Media file exceeds the 120 MB limit.');
-    chunks.push(b);
-  }
-  const buffer = Buffer.concat(chunks, total);
-  if (buffer.length < 128) throw new Error('Downloaded media file is invalid.');
-  // Never send a thumbnail as a "video": a JPEG fed to FFmpeg becomes a
-  // 1-frame 0.04s clip. Fail loudly instead.
-  if (isImageBuffer(buffer)) throw new Error('The download link returned an image instead of a ' + kind + ' file. Please try another quality.');
-  if (!isMediaBuffer(buffer, kind)) throw new Error('The downloaded file is not a valid ' + kind + ' file.');
-  return { buffer, type };
 }
 
 async function makeVoice(buffer) {
@@ -366,15 +440,9 @@ async function makeVoice(buffer) {
   const output = path.join(dir, 'voice.ogg');
   try {
     await fs.writeFile(input, buffer);
-    await new Promise((resolve, reject) => {
-      const child = spawn(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn',
-        '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
-        '-application', 'voip', output], { stdio: ['ignore', 'ignore', 'pipe'] });
-      let err = '';
-      child.stderr.on('data', d => { err = (err + d.toString()).slice(-1800); });
-      child.once('error', reject);
-      child.once('close', code => code === 0 ? resolve() : reject(new Error('Audio conversion failed: ' + clean(err, 250))));
-    });
+    await spawnWithTimeout(ffmpeg, ['-y', '-v', 'error', '-i', input, '-vn',
+      '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
+      '-application', 'voip', output], 'Audio conversion');
     return await fs.readFile(output);
   } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
@@ -410,14 +478,7 @@ async function transcodeVideo(buffer, quality) {
   const output = path.join(dir, 'output.mp4');
   try {
     await fs.writeFile(input, buffer);
-    await new Promise((resolve, reject) => {
-      const args = ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=-2:\'min(ih,' + height + ')\'', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', output];
-      const child = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-      let err = '';
-      child.stderr.on('data', d => { err = (err + d.toString()).slice(-1500); });
-      child.once('error', reject);
-      child.once('close', code => code === 0 ? resolve() : reject(new Error('MP4 conversion failed: ' + clean(err, 220))));
-    });
+    await spawnWithTimeout(ffmpeg, ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', 'scale=-2:\'min(ih,' + height + ')\'', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', output], 'MP4 conversion');
     const converted = await fs.readFile(output);
     if (!converted.length || converted.length > MAX_BYTES) throw new Error('Converted MP4 is empty or exceeds 120 MB.');
     return converted;
@@ -659,9 +720,9 @@ const ytHelpText = (ctx) => [
 ].join('\n');
 // Reaction-only progress: no SEARCHING / DOWNLOADING messages any more.
 // ⏳ while working, ✅ when the file is sent, ❌ + error box on failure.
-async function deliver(ctx, s, kind, format) {
+async function deliver(ctx, s, kind, format, trace) {
   await react(ctx, '⏳');
-  const media = await downloadMedia(s.source, kind, s.quality || (kind === 'audio' ? '128' : '720p'));
+  const media = await downloadMedia(s.source, kind, s.quality || (kind === 'audio' ? '128' : '720p'), trace);
   const name = clean(s.title, 80).replace(/[\\/:*?"<>|]/g, '_') || 'youtube-media';
   const caption = '🎬 *' + s.title + '*\n' + (metaLine(s) ? metaLine(s) + '\n' : '') + '\nᴩᴏᴡᴇʀᴅ ʙʏ ᴢᴇʀᴏ-ᴍᴅ';
   if (kind === 'audio' && format === 'voice') {
@@ -674,8 +735,14 @@ async function deliver(ctx, s, kind, format) {
     await ctx.sock.sendMessage(ctx.jid, { document: media.buffer, mimetype: 'audio/mpeg', fileName: name + '.mp3', caption }, { quoted: ctx.m });
   } else {
     let compatible;
-    try { compatible = await transcodeVideo(media.buffer, s.quality || '720p'); }
-    catch (e) { console.warn('[YT TRANSCODE] Falling back to original file:', e?.message || e); compatible = media.buffer; }
+    const transcodeAt = Date.now();
+    try {
+      compatible = await transcodeVideo(media.buffer, s.quality || '720p');
+      traceAttempt(trace, 'transcode', 'ffmpeg', transcodeAt, null);
+    } catch (e) {
+      traceAttempt(trace, 'transcode', 'ffmpeg', transcodeAt, e);
+      console.warn('[YT TRANSCODE] Falling back to original file:', e?.message || e); compatible = media.buffer;
+    }
     if (format === 'video') {
       await ctx.sock.sendMessage(ctx.jid, { video: compatible, mimetype: 'video/mp4', fileName: name + '.mp4', caption }, { quoted: ctx.m });
     } else {
@@ -692,34 +759,55 @@ async function deliver(ctx, s, kind, format) {
 // upstream (a display-only wart — the videoId/URL is what matters).
 async function ytdlLiteSearch(q) {
   const lib = ytdlLiteImpl || await import('ytdl-lite');
-  const results = await lib.search(q, 5);
+  // Batch 55: search(query, opts) — the 2nd arg is an OPTS object, not a
+  // limit number. The old `search(q, 5)` worked only by accident (limit
+  // defaulted to 10). Pass the real opts, with the same 60s timeout as
+  // the download calls (the lib default is 30s).
+  const results = await lib.search(q, { limit: 5, timeout: 60000 });
   const parsed = parseResults(results);
   if (!parsed.length) throw new Error('ytdl-lite search returned no results.');
   return parsed;
 }
-async function searchYouTube(ctx, input) {
+async function searchYouTube(ctx, input, trace) {
   await react(ctx, '🔎');
+  const t = trace || newYtTrace('search', input);
   // Batch 54: Supun FIRST (fast, ~2s), ytdl-lite second (keyless —
   // the Dec 26 live 502 proved the old Supun -> ShaggyTech chain dies
   // the moment Supun fails on the runner), ShaggyTech last-resort.
   // A 502/504 from one source tries the next — it never ends the
   // request on the first failure.
   if (SUPUN_KEY) {
+    let startedAt = Date.now();
     try {
-      return await supunSearch(input);
+      const results = await supunSearch(input);
+      traceAttempt(t, 'search', 'supun', startedAt, null);
+      return results;
     } catch (e) {
+      traceAttempt(t, 'search', 'supun', startedAt, e);
       console.log('[YT SUPUN] search failed, trying ytdl-lite:', e?.message || e);
     }
   }
+  let startedAt = Date.now();
   try {
-    return await ytdlLiteSearch(input);
+    const results = await ytdlLiteSearch(input);
+    traceAttempt(t, 'search', 'ytdl-lite', startedAt, null);
+    return results;
   } catch (e) {
+    traceAttempt(t, 'search', 'ytdl-lite', startedAt, e);
     console.log('[YT YTDL] search failed, trying ShaggyTech:', e?.message || e);
     if (!API_KEY) throw e;
   }
-  const response = await api('search', { q: input });
-  if (!response.data) throw new Error('Search API returned media instead of JSON.');
-  return parseResults(response.data);
+  startedAt = Date.now();
+  try {
+    const response = await api('search', { q: input });
+    if (!response.data) throw new Error('Search API returned media instead of JSON.');
+    const results = parseResults(response.data);
+    traceAttempt(t, 'search', 'shaggytech', startedAt, results.length ? null : new Error('ShaggyTech search returned no results.'));
+    return results;
+  } catch (e) {
+    traceAttempt(t, 'search', 'shaggytech', startedAt, e);
+    throw e;
+  }
 }
 async function directDownload(ctx, input, kind) {
   const label = kind === 'audio' ? '🎵 ' + boldFont('SONG DOWNLOADER') : '🎬 ' + boldFont('VIDEO DOWNLOADER');
@@ -732,6 +820,10 @@ async function directDownload(ctx, input, kind) {
   // URL download works even with neither key configured; a name search
   // still needs a key (search stays Supun-first) and fails honestly
   // inside searchYouTube when none is set.
+  // Batch 55: one trace per direct request — search + download attempts
+  // for every source, so the runner log names the failing source + step
+  // on total failure (see traceSummary).
+  const trace = newYtTrace(kind, input);
   try {
     // Direct mode (Eli-routed, batch 50): NO info card, NO search
     // carousel, NO quality menu — auto-pick and deliver the file.
@@ -748,13 +840,13 @@ async function directDownload(ctx, input, kind) {
       const direct = youtubeUrl(input);
       if (direct) {
         const item = { source: direct, title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct), quality };
-        return deliver(ctx, item, kind, kind === 'audio' ? 'audio' : 'video');
+        return deliver(ctx, item, kind, kind === 'audio' ? 'audio' : 'video', trace);
       }
       if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
-      const results = await searchYouTube(ctx, input);
+      const results = await searchYouTube(ctx, input, trace);
       if (!results.length) return ctx.reply('😕 *No results found.*\nTry another name.');
       const first = { ...results[0], quality: results[0].quality || quality };
-      return deliver(ctx, first, kind, kind === 'audio' ? 'audio' : 'video');
+      return deliver(ctx, first, kind, kind === 'audio' ? 'audio' : 'video', trace);
     }
     const direct = youtubeUrl(input);
     if (direct) {
@@ -771,6 +863,10 @@ async function directDownload(ctx, input, kind) {
     return resultsCard(ctx, s, input, results);
   } catch (e) {
     console.error('[YT DIRECT]', e?.stack || e);
+    // Batch 55: the summary names every source tried + the step that
+    // failed (search vs download vs transcode) — the next live failure
+    // is diagnosable from the runner log alone.
+    traceSummary(trace);
     await react(ctx, '❌');
     // Batch 54: Eli-routed (ctx.direct) failures are API-neutral — the
     // user must never see a backend's name or HTTP code (`ShaggyTech
