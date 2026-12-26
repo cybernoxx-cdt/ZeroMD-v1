@@ -19,6 +19,31 @@ const Setting = mongoose.models.Setting || mongoose.model('Setting', new mongoos
   value: mongoose.Schema.Types.Mixed,
 }, { collection: 'settings', autoIndex: true }));
 
+// Stylized display names (mathematical-alphanumeric / fullwidth / spaced
+// single letters, e.g. "D A ∠ Z") render as broken glyphs in the card.
+// Normalize to the plain name: NFKC folds the fancy alphabets and
+// fullwidth to ASCII, a small lookalike map covers glyphs NFKC leaves
+// behind, and spaced single letters are joined ("D A N Z" -> "DANZ").
+// Tradeoff: a genuine initials-style name ("A B") is joined too.
+const NAME_LOOKALIKES = { '∠': 'N', '∪': 'U', '∩': 'N', '∀': 'A', 'Ǝ': 'E', '⊥': 'T', 'ʌ': 'V', 'ʍ': 'W', 'ʎ': 'Y', 'ᴚ': 'R' };
+function plainName(value) {
+  let name = String(value ?? '').normalize('NFKC')
+    .replace(/[\u200b-\u200f\ufeff]/g, '')
+    .split('').map(ch => NAME_LOOKALIKES[ch] || ch).join('')
+    .replace(/\s+/g, ' ').trim();
+  const parts = name.split(' ');
+  if (parts.length > 1 && parts.every(p => [...p].length === 1)) name = parts.join('');
+  return name;
+}
+
+// Original send time (seconds since epoch in messageTimestamp) for the
+// "Received" line. History-sync messages were sent before the bot
+// started, so the cache/arrival time would be wrong for them.
+function messageTimestampMs(message) {
+  const ts = Number(message?.messageTimestamp || 0);
+  return Number.isFinite(ts) && ts > 0 ? ts * 1000 : 0;
+}
+
 const clean = (value, max = 300) => String(value ?? '')
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, max);
@@ -38,6 +63,14 @@ const cleanCaption = (value, max = 1000) => String(value ?? '')
   .join('\n')
   .trim()
   .slice(0, max);
+
+// Deleted text rides in a `>` quote block, directly under its label.
+// The old ``` fence rendered with a big empty gap before the text on the
+// user's client (batch 59).
+function quoteBlock(body) {
+  return String(body ?? '').replace(/\r\n?/g, '\n').trim().split('\n')
+    .map(line => line.trim() ? '> ' + line : '>').join('\n');
+}
 
 function unwrap(message) {
   let current = message || {};
@@ -224,12 +257,15 @@ async function cacheMessage(sock, message) {
     isGroup: String(message.key.remoteJid || '').endsWith('@g.us'),
     senderJid,
     senderNumber: jidNumber(senderJid),
-    pushName: clean(message.pushName || jidNumber(senderJid) || 'Unknown', 80),
+    pushName: plainName(clean(message.pushName || jidNumber(senderJid) || 'Unknown', 80)),
     fromMe: message.key.fromMe === true,
     content,
     media: null,
     mediaError: '',
     timestamp: Date.now(),
+    // Original send time, for the "Received" line. History-sync messages
+    // were sent before the bot started, so the arrival time would be wrong.
+    sentAt: messageTimestampMs(message),
   };
   removeEntry(id);
   cache.set(id, record);
@@ -259,6 +295,32 @@ async function cacheMessage(sock, message) {
   trimCache();
 }
 
+// Batch 59 — pre-start messages. The server delivers the recent
+// history window in one `messaging-history.set` batch per (re)connect
+// (only once RECENT sync is allowed in index.js — the bot previously had
+// shouldSyncHistoryMessage: () => false, so nothing ever arrived).
+// Cache those messages through the same path as live ones, newest first,
+// capped so a huge sync cannot flood the buffer. Same guards apply
+// (antidelete OFF, view-once, status, 2h retention, media caps).
+// HONEST LIMIT: only messages the server includes in the RECENT sync
+// window can be recovered. A message deleted before the bot ever saw it
+// AND outside that window has no recoverable content anywhere.
+const MAX_HISTORY_MESSAGES = 300;
+async function cacheHistoryMessages(sock, messages) {
+  if (!Array.isArray(messages) || !messages.length) return 0;
+  if (!await readEnabled()) return 0;
+  const sorted = [...messages]
+    .filter(m => m?.key?.id && m?.message)
+    .sort((a, b) => Number(b.messageTimestamp || 0) - Number(a.messageTimestamp || 0))
+    .slice(0, MAX_HISTORY_MESSAGES);
+  let cached = 0;
+  for (const m of sorted) {
+    try { await cacheMessage(sock, m); cached++; } catch {}
+  }
+  console.log('[ANTIDELETE] History sync: cached ' + cached + ' of ' + messages.length + ' messages (RECENT window, newest first)');
+  return cached;
+}
+
 function ownInbox(sock) {
   for (const value of [sock.user?.phoneNumber, sock.user?.id, sock.user?.jid]) {
     const raw = String(value || '').replace(/:\d+(?=@)/, '');
@@ -277,17 +339,20 @@ async function buildInfo(sock, item, update) {
   const deleterRaw = update.key?.participantAlt || update.key?.participant ||
     (!item.isGroup ? update.key?.remoteJid : '');
   const deleterNumber = jidNumber(deleterRaw);
-  const time = new Date(item.timestamp).toLocaleString('en-GB', {
+  // Batch 59: the labels were padded with filler runs to align the
+  // colons ("Sender     :") — the user reads that as spaces in the
+  // middle of the message. Compact labels now: one space after the
+  // colon, no padding anywhere. Received keeps the full date+time.
+  const time = new Date(item.sentAt || item.timestamp).toLocaleString('en-GB', {
     timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'medium'
   });
   return [
     '╭━━━〔 🛡️ *ANTI DELETE* 〕━━━╮',
-    '',
-    '👤 *Senderㅤㅤㅤㅤ:* ' + code(item.pushName || 'Unknown'),
-    '📱 *Numberㅤㅤㅤㅤ:* ' + code(item.senderNumber ? '+' + item.senderNumber : 'Unavailable'),
+    '👤 *Sender:* ' + code(item.pushName || 'Unknown'),
+    '📱 *Number:* ' + code(item.senderNumber ? '+' + item.senderNumber : 'Unavailable'),
     item.isGroup ? '🗑️ *Deleted by:* ' + code(deleterNumber ? '+' + deleterNumber : 'Unknown') : '',
-    (item.isGroup ? '👥 *Groupㅤㅤㅤㅤㅤ:* ' : '💬 *Chatㅤㅤㅤㅤㅤㅤ:* ') + code(clean(chatName, 120)),
-    '🕒 *Receivedㅤㅤ:* ' + code(time),
+    (item.isGroup ? '👥 *Group:* ' : '💬 *Chat:* ') + code(clean(chatName, 120)),
+    '🕒 *Received:* ' + code(time),
   ].filter(Boolean).join('\n');
 }
 
@@ -328,7 +393,7 @@ async function sendDeleted(sock, update) {
 
   if (content.conversation || content.extendedTextMessage) {
     const body = content.conversation || content.extendedTextMessage?.text || '(empty text)';
-    await sendText('💬 *Deleted text:*\n```\n' + String(body).replace(/```/g, "'''") + '\n```');
+    await sendText('💬 *Deleted text:*\n' + quoteBlock(body));
   } else if (media && item.media) {
     const caption = cleanCaption(media.node.caption || '', 1000);
     const textCaption = info + '\n\n' + (caption ? '📝 *Caption:*\n' + caption : '');
@@ -398,6 +463,11 @@ export default {
   async cacheMessage(sock, message) {
     try { await cacheMessage(sock, message); }
     catch (error) { console.log('[ANTIDELETE] Cache error:', error?.message || error); }
+  },
+
+  async cacheHistoryMessages(sock, messages) {
+    try { return await cacheHistoryMessages(sock, messages); }
+    catch (error) { console.log('[ANTIDELETE] History cache error:', error?.message || error); return 0; }
   },
 
   async onDelete(sock, updates) {

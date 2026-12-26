@@ -17,6 +17,12 @@ const API_KEY = process.env.SHAGGY_API_KEY || process.env.SHAGGYTECH_API_KEY || 
 // query param — same pattern as plugins/baiscopes.js.
 const SUPUN_BASE = process.env.SUPUN_API_BASE || 'https://supunofc.site/api';
 const SUPUN_KEY = process.env.SUPUN_API_KEY || '';
+// Batch 58 — boot line (presence ONLY, never values): the next run log
+// shows whether the runner actually has the keys, so a future
+// all-sources-down failure is diagnosable without guessing. Before
+// this batch nothing logged key presence at boot (batch 55 verified
+// only that the workflow sets the env NAMES).
+console.log(`[YT SOURCES] supun=${SUPUN_KEY ? 'yes' : 'no'} shaggy=${API_KEY ? 'yes' : 'no'} ytdl-lite=yes`);
 const TTL = 12 * 60 * 1000;
 const MAX_BYTES = 120 * 1024 * 1024;
 const sessions = new Map();
@@ -350,6 +356,14 @@ async function ytdlLiteDownload(source, kind, quality) {
 }
 
 async function downloadMedia(source, kind, quality, trace) {
+  // Batch 58 — fail fast with a NAMED error if the caller passed no
+  // video URL (batch 50's Eli direct path did exactly that for every
+  // search-by-name request: ytdl-lite then threw its own "A YouTube
+  // URL or search query is required" and Supun was called with
+  // url=undefined and 500'd). A missing source must never reach an API.
+  if (!source || typeof source !== 'string' || !/^https?:\/\//i.test(source)) {
+    throw new Error('No video URL from search result.');
+  }
   // Batch 53: ytdl-lite FIRST, Supun second, ShaggyTech last-resort. A
   // failure from one source tries the next — it never ends the request
   // on the first failure. When every configured source fails, the last
@@ -840,13 +854,28 @@ async function directDownload(ctx, input, kind) {
       const direct = youtubeUrl(input);
       if (direct) {
         const item = { source: direct, title: kind === 'audio' ? 'YouTube Song' : 'YouTube Video', channel: '', duration: '', views: '', ago: '', thumbnail: youtubeThumbnail(direct), quality };
-        return deliver(ctx, item, kind, kind === 'audio' ? 'audio' : 'video', trace);
+        // Batch 58 — `return await`, not bare `return`: a bare return
+        // adopts the promise, so a deliver() rejection bypasses this
+        // try/catch entirely — no [YT DIRECT], no [YT TRACE], and the
+        // error surfaces in eli.js runDownstream instead (that is why
+        // the user never sent a [YT TRACE] line for the Dec 26 failures:
+        // it was never printed on this path).
+        return await deliver(ctx, item, kind, kind === 'audio' ? 'audio' : 'video', trace);
       }
       if (/^https?:\/\//i.test(input)) return ctx.reply('❌ Please provide a valid YouTube URL.');
       const results = await searchYouTube(ctx, input, trace);
       if (!results.length) return ctx.reply('😕 *No results found.*\nTry another name.');
-      const first = { ...results[0], quality: results[0].quality || quality };
-      return deliver(ctx, first, kind, kind === 'audio' ? 'audio' : 'video', trace);
+      // Batch 58 — parseResults() returns { ..., url } (field name `url`),
+      // but deliver()/downloadMedia() read `s.source`. The old code spread
+      // the result as-is, so source was ALWAYS undefined for a search-by-
+      // name request: ytdl-lite rejected it ("A YouTube URL or search
+      // query is required"), Supun got url=undefined (HTTP 500), and
+      // ShaggyTech got undefined too — every Eli song/video by name
+      // failed since batch 50 while URL downloads (built with
+      // `source: direct`) worked. Map url -> source here, like the
+      // standalone pick path does (yt.js:552).
+      const first = { ...results[0], source: results[0].url, quality: results[0].quality || quality };
+      return await deliver(ctx, first, kind, kind === 'audio' ? 'audio' : 'video', trace);
     }
     const direct = youtubeUrl(input);
     if (direct) {

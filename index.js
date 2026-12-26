@@ -2055,7 +2055,17 @@ async function start() {
         defaultQueryTimeoutMs: 60000,
         markOnlineOnConnect: false,
         syncFullHistory: false,
-        shouldSyncHistoryMessage: () => false,
+        // Batch 59: allow RECENT history sync only (bounded recent
+        // window) so messages sent before the bot started can be
+        // antideleted. Full bootstrap stays off. The gate sees the
+        // HistorySyncNotification (or a plain { syncType } from the
+        // library's syncDisabled check); RECENT = 3
+        // (proto.HistorySync.HistorySyncType). Anything else (PUSH_NAME,
+        // FULL, ON_DEMAND, ...) stays refused. Note the library itself
+        // warns that refusing ALL sync prevents Baileys from accessing
+        // initial LID mappings and leads to instability/session errors —
+        // allowing RECENT clears that warning too.
+        shouldSyncHistoryMessage: (msg) => msg?.syncType === B.proto?.HistorySync?.HistorySyncType?.RECENT,
         // Perf (batch 10): 'high' raises the lib's caches (groupMetadata
         // 15min/2000, contact 30min/10000, dedup 60s/8000, signal 4096/10min).
         // The 'high' preset carries no flag keys, so the flags above stay
@@ -2117,7 +2127,16 @@ async function start() {
     };
     sock.ev.on('contacts.upsert', addStatusContacts);
     sock.ev.on('contacts.update', addStatusContacts);
-    sock.ev.on('messaging-history.set', ({ contacts = [] } = {}) => addStatusContacts(contacts));
+    // Batch 59: pre-start messages arrive here in the RECENT sync
+    // window. Cache them for antidelete — never dispatch commands from
+    // history (no handleCommand here, unlike messages.upsert).
+    sock.ev.on('messaging-history.set', ({ contacts = [], messages = [] } = {}) => {
+        addStatusContacts(contacts);
+        const antiDeletePlugin = PLUGIN_MAP.get('antidelete');
+        if (antiDeletePlugin?.cacheHistoryMessages && Array.isArray(messages) && messages.length) {
+            void antiDeletePlugin.cacheHistoryMessages(sock, messages);
+        }
+    });
 
 
     // If there is no session, the pair code for the config.js number is shown in the logs
