@@ -353,7 +353,11 @@ function parseResult(payload, sourceUrl = '', source = '') {
   ];
   const variants = raw
     .map(v => ({ quality: normQuality(v), url: v?.url }))
-    .filter(v => v.quality && typeof v.url === 'string' && /^https:\/\//i.test(v.url))
+    // Batch 57: accept http(s) here — the download layer enforces
+    // safety (.fb downloadMedia requires https; aiodl's downloadWithRetry
+    // allows http only for loopback). Requiring https here would drop
+    // every loopback test URL and any legitimate http media link.
+    .filter(v => v.quality && typeof v.url === 'string' && /^https?:\/\//i.test(v.url))
     .filter((v, i, arr) => arr.findIndex(x => x.quality === v.quality) === i);
   const meta = r.metadata || {};
   return {

@@ -35,6 +35,7 @@ import { promises as fsp } from 'node:fs';
 import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { getPluginSessionKey } from '../lib/plugin-session.js';
 import { sendCompleteReaction } from '../lib/reaction-stickers.js';
+import { fetchFacebook } from './facebook.js';
 import { downloadWithRetry, formatBytes, MAX_BYTES, sanitizeFileName, detectFileKind } from './dl.js';
 
 const DKX_BASE = process.env.AIODL_BASE || 'https://my-d-k-x-apis-web.netlify.app';
@@ -254,6 +255,43 @@ async function fetchVariant(variant, url) {
 }
 
 // Try the platform's variants in order; the first that yields options wins.
+// Batch 57 — Facebook: the DKX aiodl family shares ONE backend, so when
+// BOTH variants 500 ("Server is busy now") the .fb plugin's DK
+// facebook/facebookv3 endpoints (a different code path — live-verified
+// Dec 26 on the exact failing share link: aiodl 500, facebook 200 with
+// 720p/360p snapcdn links) are the fallback. Other platforms have no
+// equivalent — they fail honestly. The /share/r/ link is passed as-is:
+// the facebook endpoint accepts it (verified live on that exact link).
+async function fetchFacebookFallback(url) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const item = await fetchFacebook(url);
+      const options = normalizeOptions((item.variants || []).map(v => ({
+        label: v.quality, url: v.url, kind: 'video', size: '',
+      })));
+      if (!options.length) throw new Error('No downloadable video found for this link.');
+      const dur = Number(item.durationSec) || 0;
+      return {
+        variant: 'facebook',
+        title: item.title || null,
+        thumbnail: item.thumbnail || '',
+        duration: dur ? Math.floor(dur / 60) + ':' + String(dur % 60).padStart(2, '0') : '',
+        platform: '',
+        kind: '',
+        options,
+      };
+    } catch (e) {
+      lastError = e;
+      const msg = String(e?.message || '');
+      const retryable = /HTTP 5\d\d|Server is busy|fetch failed|network|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|aborted/i.test(msg);
+      if (!retryable || attempt === 2) throw e;
+      await new Promise(r => setTimeout(r, RETRY_DELAY_MS));
+    }
+  }
+  throw lastError;
+}
+
 async function resolveOptions(platform, url) {
   const variants = VARIANTS[platform] || [];
   const errors = [];
@@ -262,6 +300,12 @@ async function resolveOptions(platform, url) {
       const found = await fetchVariant(variant, url);
       return { ...found, platform };
     } catch (e) { errors.push(variant + ': ' + shortError(e)); }
+  }
+  if (platform === 'facebook') {
+    try {
+      const found = await fetchFacebookFallback(url);
+      return { ...found, platform };
+    } catch (e) { errors.push('facebook: ' + shortError(e)); }
   }
   const err = new Error('No working downloader for this link right now.'
     + (errors.length ? ' (' + errors.join('; ') + ')' : ''));
